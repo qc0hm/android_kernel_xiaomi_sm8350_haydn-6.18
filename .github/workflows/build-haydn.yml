@@ -42,13 +42,10 @@ jobs:
 
       - name: Fetch Android clang r584948
         run: |
-          git clone --depth 1 --filter=blob:none --no-checkout -b main-kernel \
-            https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 clang-prebuilt
-          cd clang-prebuilt
-          git sparse-checkout init --cone
-          git sparse-checkout set clang-r584948
-          git checkout -f HEAD -- clang-r584948
-          cd ..
+          curl -fL --retry 3 -o clang-r584948.tar.gz \
+            "https://github.com/qc0hm/android_kernel_xiaomi_sm8350_haydn-6.18/releases/download/build-deps/clang-r584948.tar.gz"
+          mkdir -p clang-prebuilt
+          tar -xzf clang-r584948.tar.gz -C clang-prebuilt
           ls -l clang-prebuilt/clang-r584948/bin/clang
           echo "TOOLCHAIN_BIN=$GITHUB_WORKSPACE/clang-prebuilt/clang-r584948/bin" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=$GITHUB_WORKSPACE/clang-prebuilt/clang-r584948/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
