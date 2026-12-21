@@ -42,7 +42,7 @@ jobs:
 
       - name: Fetch Android clang r584948
         run: |
-          git clone --depth 1 --filter=blob:none --no-checkout -b main \
+          git clone --depth 1 --filter=blob:none --no-checkout -b main-kernel \
             https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 clang-prebuilt
           cd clang-prebuilt
           git sparse-checkout init --cone
