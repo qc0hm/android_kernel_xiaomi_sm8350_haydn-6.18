@@ -99,7 +99,6 @@ jobs:
 
       - name: Repack images with rebuilt kernelsu.ko
         run: |
-          mkdir -p "$GITHUB_WORKSPACE/out/final"
           KERNELSU_KO="$GITHUB_WORKSPACE/kernelsu.ko" \
             python3 -B scripts/haydn/pack.py \
               "$GITHUB_WORKSPACE/out/core" "$GITHUB_WORKSPACE/boot_base.img" \
