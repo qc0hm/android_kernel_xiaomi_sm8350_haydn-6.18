@@ -82,12 +82,12 @@ jobs:
           ./build.sh
           ls -lh out/core/arch/arm64/boot/Image.gz
           run=$(ls -dt out/run.* | head -1)
-          echo "RUN_DIR=$run" >> "$GITHUB_ENV"
+          echo "RUN_DIR=$(realpath "$run")" >> "$GITHUB_ENV"
 
       - name: Build kernelsu.ko against current kernel
         run: |
           mkdir -p out/sukisu
-          make -C "$OUT_DIR/core" ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+          make -C "$GITHUB_WORKSPACE/out/core" ARCH=arm64 LLVM=1 LLVM_IAS=1 \
             M="$GITHUB_WORKSPACE/SukiSU-Nova/kernel" \
             MO="$GITHUB_WORKSPACE/out/sukisu" \
             CONFIG_KSU=m CONFIG_KPM=y \
@@ -99,11 +99,11 @@ jobs:
 
       - name: Repack images with rebuilt kernelsu.ko
         run: |
-          mkdir -p out/final
+          mkdir -p "$GITHUB_WORKSPACE/out/final"
           KERNELSU_KO="$GITHUB_WORKSPACE/kernelsu.ko" \
             python3 -B scripts/haydn/pack.py \
-              "$OUT_DIR/core" "$GITHUB_WORKSPACE/boot_base.img" \
-              "$GITHUB_WORKSPACE/vendor_boot.img" "$OUT_DIR/final" "$RUN_DIR/vendor"
+              "$GITHUB_WORKSPACE/out/core" "$GITHUB_WORKSPACE/boot_base.img" \
+              "$GITHUB_WORKSPACE/vendor_boot.img" "$GITHUB_WORKSPACE/out/final" "$RUN_DIR/vendor"
           sha256sum out/final/boot.img out/final/vendor_boot.img
 
       - name: Build recovery installer zip
