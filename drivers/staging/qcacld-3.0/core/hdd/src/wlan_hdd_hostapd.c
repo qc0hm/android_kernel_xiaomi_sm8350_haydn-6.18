@@ -854,14 +854,12 @@ static void hdd_chan_change_work_fn(struct wiphy *wiphy,
 	kfree(cw);
 }
 
-QDF_STATUS hdd_chan_change_notify(struct hdd_adapter *adapter,
-		struct net_device *dev,
+static QDF_STATUS hdd_chan_change_build_chandef(struct hdd_adapter *adapter,
 		struct hdd_chan_change_params chan_change,
-		bool legacy_phymode)
+		bool legacy_phymode,
+		struct cfg80211_chan_def *chandef)
 {
 	struct ieee80211_channel *chan;
-	struct cfg80211_chan_def chandef;
-	struct hdd_chan_change_work *cw;
 	enum nl80211_channel_type channel_type;
 	uint32_t freq;
 	mac_handle_t mac_handle = adapter->hdd_ctx->mac_handle;
@@ -900,7 +898,7 @@ QDF_STATUS hdd_chan_change_notify(struct hdd_adapter *adapter,
 		}
 	}
 
-	cfg80211_chandef_create(&chandef, chan, channel_type);
+	cfg80211_chandef_create(chandef, chan, channel_type);
 
 	/* cfg80211_chandef_create() does update of width and center_freq1
 	 * only for NL80211_CHAN_NO_HT, NL80211_CHAN_HT20, NL80211_CHAN_HT40PLUS
@@ -908,18 +906,18 @@ QDF_STATUS hdd_chan_change_notify(struct hdd_adapter *adapter,
 	 */
 	switch (chan_change.chan_params.ch_width) {
 	case CH_WIDTH_80MHZ:
-		chandef.width = NL80211_CHAN_WIDTH_80;
+		chandef->width = NL80211_CHAN_WIDTH_80;
 		break;
 	case CH_WIDTH_80P80MHZ:
-		chandef.width = NL80211_CHAN_WIDTH_80P80;
+		chandef->width = NL80211_CHAN_WIDTH_80P80;
 		if (chan_change.chan_params.mhz_freq_seg1)
-			chandef.center_freq2 =
+			chandef->center_freq2 =
 				chan_change.chan_params.mhz_freq_seg1;
 		break;
 	case CH_WIDTH_160MHZ:
-		chandef.width = NL80211_CHAN_WIDTH_160;
+		chandef->width = NL80211_CHAN_WIDTH_160;
 		if (chan_change.chan_params.mhz_freq_seg1)
-			chandef.center_freq1 =
+			chandef->center_freq1 =
 				chan_change.chan_params.mhz_freq_seg1;
 		break;
 	default:
@@ -929,13 +927,30 @@ QDF_STATUS hdd_chan_change_notify(struct hdd_adapter *adapter,
 	if ((chan_change.chan_params.ch_width == CH_WIDTH_80MHZ) ||
 	    (chan_change.chan_params.ch_width == CH_WIDTH_80P80MHZ)) {
 		if (chan_change.chan_params.mhz_freq_seg0)
-			chandef.center_freq1 =
+			chandef->center_freq1 =
 				chan_change.chan_params.mhz_freq_seg0;
 	}
 
 	hdd_debug("notify: chan:%d width:%d freq1:%d freq2:%d",
-		  chandef.chan->center_freq, chandef.width,
-		  chandef.center_freq1, chandef.center_freq2);
+		  chandef->chan->center_freq, chandef->width,
+		  chandef->center_freq1, chandef->center_freq2);
+
+	return QDF_STATUS_SUCCESS;
+}
+
+QDF_STATUS hdd_chan_change_notify(struct hdd_adapter *adapter,
+		struct net_device *dev,
+		struct hdd_chan_change_params chan_change,
+		bool legacy_phymode)
+{
+	struct cfg80211_chan_def chandef;
+	struct hdd_chan_change_work *cw;
+	QDF_STATUS status;
+
+	status = hdd_chan_change_build_chandef(adapter, chan_change,
+					       legacy_phymode, &chandef);
+	if (QDF_IS_STATUS_ERROR(status))
+		return status;
 
 	cw = kzalloc(sizeof(*cw), GFP_ATOMIC);
 	if (!cw) {
@@ -947,6 +962,36 @@ QDF_STATUS hdd_chan_change_notify(struct hdd_adapter *adapter,
 	dev_hold(dev);
 	wiphy_work_init(&cw->work, hdd_chan_change_work_fn);
 	wiphy_work_queue(adapter->wdev.wiphy, &cw->work);
+
+	return QDF_STATUS_SUCCESS;
+}
+
+static QDF_STATUS hdd_chan_change_notify_sap(struct hdd_adapter *adapter,
+		struct net_device *dev,
+		struct hdd_chan_change_params chan_change,
+		bool legacy_phymode)
+{
+	struct cfg80211_chan_def chandef;
+	QDF_STATUS status;
+
+	status = hdd_chan_change_build_chandef(adapter, chan_change,
+					       legacy_phymode, &chandef);
+	if (QDF_IS_STATUS_ERROR(status))
+		return status;
+
+	if (!dev || dev->reg_state != NETREG_REGISTERED ||
+	    !dev->ieee80211_ptr || !dev->ieee80211_ptr->registered) {
+		hdd_warn("skip SAP chan change notify, interface not registered");
+		return QDF_STATUS_SUCCESS;
+	}
+
+	/*
+	 * SAP channel change is triggered synchronously from the cfg80211
+	 * start_ap/channel-switch call chain, where wiphy->mtx is already
+	 * held.  Do not take wiphy_lock() again here, otherwise the task
+	 * deadlocks on the non-recursive wiphy mutex.
+	 */
+	cfg80211_ch_switch_notify(dev, &chandef, 0);
 
 	return QDF_STATUS_SUCCESS;
 }
@@ -1806,8 +1851,8 @@ static QDF_STATUS hdd_hostapd_chan_change(struct hdd_adapter *adapter,
 	chan_change.chan_params.mhz_freq_seg1 =
 			sap_chan_selected->vht_seg1_center_ch_freq;
 
-	return hdd_chan_change_notify(adapter, adapter->dev,
-				      chan_change, legacy_phymode);
+	return hdd_chan_change_notify_sap(adapter, adapter->dev,
+					  chan_change, legacy_phymode);
 }
 
 QDF_STATUS hdd_hostapd_sap_event_cb(struct sap_event *sap_event,
