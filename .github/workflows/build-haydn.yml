@@ -1,0 +1,150 @@
+name: Build Haydn 6.18 kernel and installer
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
+            /usr/local/share/powershell /usr/share/swift /opt/google
+          df -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc bison flex libssl-dev libelf-dev \
+            libncurses-dev dwarves kmod cpio rsync zip unzip \
+            python3-pip openssl curl git ca-certificates xz-utils lz4
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL "https://android.googlesource.com/platform/external/avb/+/refs/heads/main/avbtool.py?format=TEXT" \
+            | base64 -d > "$RUNNER_TEMP/bin/avbtool"
+          chmod +x "$RUNNER_TEMP/bin/avbtool"
+          curl -fsSL "https://android.googlesource.com/platform/system/tools/mkbootimg/+/refs/heads/main/unpack_bootimg.py?format=TEXT" \
+            | base64 -d > "$RUNNER_TEMP/bin/unpack_bootimg"
+          chmod +x "$RUNNER_TEMP/bin/unpack_bootimg"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch Android clang r584948
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse -b main \
+            https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 clang-prebuilt
+          cd clang-prebuilt
+          git sparse-checkout set clang-r584948
+          cd ..
+          ls -l clang-prebuilt/clang-r584948/bin/clang
+          echo "TOOLCHAIN_BIN=$GITHUB_WORKSPACE/clang-prebuilt/clang-r584948/bin" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$GITHUB_WORKSPACE/clang-prebuilt/clang-r584948/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+          echo "$GITHUB_WORKSPACE/clang-prebuilt/clang-r584948/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch base boot images
+        run: |
+          curl -fL --retry 3 -o boot_base.img \
+            "https://github.com/qc0hm/android_kernel_xiaomi_sm8350_haydn-6.18/releases/download/build-deps/boot_base.img"
+          curl -fL --retry 3 -o vendor_boot.img \
+            "https://github.com/qc0hm/android_kernel_xiaomi_sm8350_haydn-6.18/releases/download/build-deps/vendor_boot.img"
+          sha256sum boot_base.img vendor_boot.img
+          echo "f0b56858687b70882c6fdbe236b0633e5557f058aefebf941895ba7134fc86f2  boot_base.img" | sha256sum -c -
+          echo "c97199e8945b2f0f77c0b225f7b787c1a44229d559bdbb8e9cc415bb3987c948  vendor_boot.img" | sha256sum -c -
+
+      - name: Fetch SukiSU-Nova kernel source
+        run: |
+          mkdir -p SukiSU-Nova
+          cd SukiSU-Nova
+          git init -q
+          git remote add origin https://github.com/SukiSU-Nova/SukiSU-Nova.git
+          git fetch --depth 1 origin 4d2be92086794b33afad813e7e032dab99a97623
+          git checkout -q FETCH_HEAD
+          git rev-parse HEAD
+
+      - name: Build kernel and vendor modules
+        env:
+          JOBS: 4
+          OUT_DIR: ${{ github.workspace }}/out
+          CLEAN_BOOT: ${{ github.workspace }}/boot_base.img
+          VENDOR_BOOT: ${{ github.workspace }}/vendor_boot.img
+        run: |
+          chmod +x build.sh
+          ./build.sh
+          ls -lh out/core/arch/arm64/boot/Image.gz
+          run=$(ls -dt out/run.* | head -1)
+          echo "RUN_DIR=$run" >> "$GITHUB_ENV"
+
+      - name: Build kernelsu.ko against current kernel
+        run: |
+          mkdir -p out/sukisu
+          make -C "$OUT_DIR/core" ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+            M="$GITHUB_WORKSPACE/SukiSU-Nova/kernel" \
+            MO="$GITHUB_WORKSPACE/out/sukisu" \
+            CONFIG_KSU=m CONFIG_KPM=y \
+            KSU_PACKAGE_NAME=com.sukisu.nova KSU_VERSION=35192 \
+            KBUILD_MODPOST_WARN=1 modules -j"$(nproc)"
+          "$TOOLCHAIN_BIN/llvm-strip" -d out/sukisu/kernelsu.ko -o kernelsu.ko
+          modinfo -F vermagic kernelsu.ko
+          sha256sum kernelsu.ko
+
+      - name: Repack images with rebuilt kernelsu.ko
+        run: |
+          mkdir -p out/final
+          KERNELSU_KO="$GITHUB_WORKSPACE/kernelsu.ko" \
+            python3 -B scripts/haydn/pack.py \
+              "$OUT_DIR/core" "$GITHUB_WORKSPACE/boot_base.img" \
+              "$GITHUB_WORKSPACE/vendor_boot.img" "$OUT_DIR/final" "$RUN_DIR/vendor"
+          sha256sum out/final/boot.img out/final/vendor_boot.img
+
+      - name: Build recovery installer zip
+        run: |
+          python3 -B scripts/haydn/make_rec_zip.py \
+            out/final/boot.img out/final/vendor_boot.img \
+            Haydn-6.18.65-81mod-mhi-linkdown-github-Recovery-Installer.zip \
+            "6.18.65-mhi-linkdown-github"
+          sha256sum Haydn-6.18.65-81mod-mhi-linkdown-github-Recovery-Installer.zip
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: haydn-6.18.65-mhi-linkdown-github
+          path: Haydn-6.18.65-81mod-mhi-linkdown-github-Recovery-Installer.zip
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ZIP="Haydn-6.18.65-81mod-mhi-linkdown-github-Recovery-Installer.zip"
+          TAG="haydn-6.18.65-81mod-mhi-linkdown-github-${GITHUB_RUN_NUMBER}"
+          KREL=$(cat out/core/include/config/kernel.release)
+          BOOT_SHA=$(sha256sum out/final/boot.img | awk '{print $1}')
+          VENDOR_SHA=$(sha256sum out/final/vendor_boot.img | awk '{print $1}')
+          ZIP_SHA=$(sha256sum "$ZIP" | awk '{print $1}')
+          cat > release-notes.md <<EOF
+          Haydn SM8350 (haydn) kernel ${KREL}, 81 modules, GitHub Actions clean build.
+
+          Includes:
+          - cfg80211 netdevice registration/unregistration fixes
+          - hotspot channel-change notification deferred via wiphy_work
+          - MHI M2 resume wait and linkdown FATAL_ERROR recovery
+          - kernelsu.ko rebuilt from SukiSU-Nova source against this kernel
+
+          File: ${ZIP}
+          SHA256: ${ZIP_SHA}
+          boot.img: ${BOOT_SHA}
+          vendor_boot.img: ${VENDOR_SHA}
+          EOF
+          gh release create "$TAG" "$ZIP" \
+            --title "Haydn 6.18.65 MHI linkdown GitHub build #${GITHUB_RUN_NUMBER}" \
+            --notes-file release-notes.md --latest
