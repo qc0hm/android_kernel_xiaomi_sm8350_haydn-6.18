@@ -202,3 +202,5 @@ obj-$(CONFIG_S390)		+= s390/
 ifeq ($(CONFIG_ARCH_LAHAINA),y)
 obj-y += fragmention/
 endif
+
+obj-$(CONFIG_CRYSTAL_HYBRIDSWAP) += crystal_hybridswap/

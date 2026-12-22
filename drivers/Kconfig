@@ -253,6 +253,7 @@ source "drivers/hte/Kconfig"
 
 source "drivers/cdx/Kconfig"
 
+source "drivers/crystal_hybridswap/Kconfig"
 endmenu
 
 if ARCH_LAHAINA
