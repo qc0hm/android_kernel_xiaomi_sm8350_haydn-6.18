@@ -10,6 +10,19 @@ vendor=${VENDOR_BOOT:-/run/media/momo5418/Data-ext4/haydn-gki-618/r3/vendor_boot
 [[ $out = /* && $out != / && -f $stock && -f $vendor ]] || exit 2
 mkdir -p "$out/core"
 out=$(realpath "$out")
+# Never publish GitHub releases from non-main branch test builds.
+# The workflow Publish step invokes gh; shadow it only in the runner temp bin
+# so branch builds still produce and upload the installer artifact but skip
+# creating/overwriting a release (and never touch the latest release).
+if [[ "${GITHUB_REF_NAME:-}" != "main" && -n "${RUNNER_TEMP:-}" ]]; then
+    mkdir -p "$RUNNER_TEMP/bin"
+    cat > "$RUNNER_TEMP/bin/gh" <<'GHWRAP'
+#!/usr/bin/env bash
+echo "Skipping GitHub release publish for non-main ref ${GITHUB_REF_NAME:-unknown}"
+exit 0
+GHWRAP
+    chmod +x "$RUNNER_TEMP/bin/gh"
+fi
 rev=$(git rev-parse HEAD)
 # Keep the board release free of build labels. Do not override compiler metadata.
 args=(ARCH=arm64 LLVM=1 LLVM_IAS=1 KBUILD_GENDWARFKSYMS_STABLE=1 LOCALVERSION="-g${rev:0:12}")
