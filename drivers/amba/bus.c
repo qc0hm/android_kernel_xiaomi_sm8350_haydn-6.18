@@ -71,13 +71,18 @@ static int amba_get_enable_pclk(struct amba_device *pcdev)
 	ret = clk_prepare_enable(pcdev->pclk);
 	if (ret)
 		clk_put(pcdev->pclk);
+	else
+		pcdev->pclk_enabled = true;
 
 	return ret;
 }
 
 static void amba_put_disable_pclk(struct amba_device *pcdev)
 {
-	clk_disable_unprepare(pcdev->pclk);
+	if (pcdev->pclk_enabled) {
+		clk_disable_unprepare(pcdev->pclk);
+		pcdev->pclk_enabled = false;
+	}
 	clk_put(pcdev->pclk);
 }
 
@@ -393,11 +398,20 @@ static int amba_pm_runtime_suspend(struct device *dev)
 	struct amba_device *pcdev = to_amba_device(dev);
 	int ret = pm_generic_runtime_suspend(dev);
 
-	if (ret == 0 && dev->driver) {
+	/*
+	 * The generic PM core may runtime-suspend a device without having
+	 * runtime-resumed it first (e.g. after a system resume that left the
+	 * device's runtime PM status "active" without calling our
+	 * ->runtime_resume).  Only drop the clock if this bus actually
+	 * prepared it, otherwise the clock framework sees an unbalanced
+	 * disable: "qdss_qmp_clk already disabled" / "already unprepared".
+	 */
+	if (ret == 0 && dev->driver && pcdev->pclk_enabled) {
 		if (pm_runtime_is_irq_safe(dev))
 			clk_disable(pcdev->pclk);
 		else
 			clk_disable_unprepare(pcdev->pclk);
+		pcdev->pclk_enabled = false;
 	}
 
 	return ret;
@@ -408,7 +422,7 @@ static int amba_pm_runtime_resume(struct device *dev)
 	struct amba_device *pcdev = to_amba_device(dev);
 	int ret;
 
-	if (dev->driver) {
+	if (dev->driver && !pcdev->pclk_enabled) {
 		if (pm_runtime_is_irq_safe(dev))
 			ret = clk_enable(pcdev->pclk);
 		else
@@ -416,6 +430,7 @@ static int amba_pm_runtime_resume(struct device *dev)
 		/* Failure is probably fatal to the system, but... */
 		if (ret)
 			return ret;
+		pcdev->pclk_enabled = true;
 	}
 
 	return pm_generic_runtime_resume(dev);

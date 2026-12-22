@@ -6995,6 +6995,23 @@ static int msm_pci_probe(struct pci_dev *pci_dev,
 	root_dev->pci_dev = pci_dev;
 	dev_set_drvdata(&pci_dev->dev, root_dev);
 
+#ifdef CONFIG_PCI_QTI
+	/*
+	 * The RC root port's config space is unreachable once
+	 * msm_pcie_fixup_suspend() -> msm_pcie_pm_suspend() powers the RC down
+	 * (msm_pcie_disable()). The generic PCI resume path then tries to move
+	 * the RC back to D0 before msm_pcie_fixup_resume_early() runs, fails
+	 * with "Unable to change power state from ... to D0, device
+	 * inaccessible" and marks the device D3cold, so the link never comes
+	 * back and the WLAN endpoint enters recovery on every resume.
+	 *
+	 * Keep the generic core away from the RC's power state (the same way
+	 * cnss2 and MHI do for the WLAN endpoint) and let the pci-msm fixups
+	 * own it.
+	 */
+	pci_dev->no_d3hot = true;
+#endif
+
 	ret = dma_set_mask_and_coherent(&pci_dev->dev, ~0ULL);
 	if (ret) {
 		PCIE_ERR(pcie_dev, "DMA set mask failed (%d)\n", ret);

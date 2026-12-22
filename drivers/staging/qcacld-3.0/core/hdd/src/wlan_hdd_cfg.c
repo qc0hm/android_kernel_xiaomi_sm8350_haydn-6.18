@@ -269,6 +269,33 @@ QDF_STATUS hdd_update_mac_config(struct hdd_context *hdd_ctx)
 					     hdd_ctx->parent_dev);
 	if (status) {
 		/*
+		 * Some vendor images install wlan_mac.bin only in the
+		 * per-chip directory (qca6390/, qca6750/, wlan/) and miss the
+		 * flat symlink the firmware loader is asked for. Fall back to
+		 * those paths so the board keeps its factory MAC instead of
+		 * coming up with a random one.
+		 */
+		static const char *const fallback_mac_files[] = {
+			"wlan/qca_cld/qca6390/wlan_mac.bin",
+			"wlan/qca_cld/qca6750/wlan_mac.bin",
+			"wlan/qca_cld/wlan/wlan_mac.bin",
+		};
+		size_t i;
+
+		for (i = 0; i < ARRAY_SIZE(fallback_mac_files); i++) {
+			status = hdd_firmware_request_nowarn(
+					&fw, fallback_mac_files[i],
+					hdd_ctx->parent_dev);
+			if (!status) {
+				hdd_info("using MAC file %s",
+					 fallback_mac_files[i]);
+				break;
+			}
+		}
+	}
+
+	if (status) {
+		/*
 		 * request_firmware "fails" if the file is not found, which is a
 		 * valid setup for us, so log using debug instead of error
 		 */

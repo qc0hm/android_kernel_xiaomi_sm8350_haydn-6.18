@@ -77,6 +77,7 @@ struct amba_device {
 	 * frees it.  Use driver_set_override() to set or clear it.
 	 */
 	const char		*driver_override;
+	bool			pclk_enabled;
 
 	ANDROID_KABI_RESERVE(1);
 };

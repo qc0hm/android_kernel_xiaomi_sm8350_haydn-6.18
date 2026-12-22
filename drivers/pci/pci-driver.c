@@ -990,13 +990,21 @@ static int pci_pm_resume_noirq(struct device *dev)
 	 * configuration here and attempting to put them into D0 again is
 	 * pointless, so avoid doing that.
 	 */
-	if (!(skip_bus_pm && pm_suspend_no_platform()))
+	if (!(skip_bus_pm && pm_suspend_no_platform())
+#ifdef CONFIG_PCI_QTI
+		&& !pci_dev->no_d3hot
+#endif
+	)
 		pci_pm_default_resume_early(pci_dev);
 
 	pci_fixup_device(pci_fixup_resume_early, pci_dev);
 	pcie_pme_root_status_cleanup(pci_dev);
 
-	if (!skip_bus_pm && prev_state == PCI_D3cold)
+	if (!skip_bus_pm && prev_state == PCI_D3cold
+#ifdef CONFIG_PCI_QTI
+	    && !pci_dev->no_d3hot
+#endif
+	   )
 		pci_pm_bridge_power_up_actions(pci_dev);
 
 	if (pci_has_legacy_pm_support(pci_dev))
@@ -1025,7 +1033,11 @@ static int pci_pm_resume(struct device *dev)
 	 * This is necessary for the suspend error path in which resume is
 	 * called without restoring the standard config registers of the device.
 	 */
-	if (pci_dev->state_saved)
+	if (pci_dev->state_saved
+#ifdef CONFIG_PCI_QTI
+	    && !pci_dev->no_d3hot
+#endif
+	   )
 		pci_restore_standard_config(pci_dev);
 
 	pci_resume_ptm(pci_dev);
@@ -1039,7 +1051,19 @@ static int pci_pm_resume(struct device *dev)
 		if (pm->resume)
 			return pm->resume(dev);
 	} else {
-		pci_pm_reenable_device(pci_dev);
+#ifdef CONFIG_PCI_QTI
+		/*
+		 * Devices with no_d3hot (the pci-msm RC root port and the
+		 * WLAN endpoint) have their power state owned by the vendor
+		 * PCIe/MHI drivers, which may leave the config space
+		 * unreachable while the link is in DRV/fast suspend.  Do not
+		 * force a D0 transition here: it fails, marks the device
+		 * D3cold and makes the PCI core tear down the downstream
+		 * devices on the next resume.
+		 */
+		if (!pci_dev->no_d3hot)
+#endif
+			pci_pm_reenable_device(pci_dev);
 	}
 
 	return 0;
