@@ -3689,7 +3689,7 @@ static int zram_read_from_zspool(struct zram *zram, struct page *page,
 	struct zcomp_strm *zstrm;
 	unsigned long handle;
 	unsigned int size;
-	void *src;
+	void *src, *dst;
 	u32 prio;
 	int ret;
 
