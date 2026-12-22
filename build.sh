@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 src=$PWD
 export PATH="${TOOLCHAIN_BIN:-/run/media/momo5418/Data/Android/kernel/kernel_workspace/clang-aosp/bin}:$PATH"
-out=${OUT_DIR:-/run/media/momo5418/Data/Android/kernel/haydn-modular}
+out=${OUT_DIR:-/home/momo5418/kernel/out}
 stock=${CLEAN_BOOT:-$src/../../refs/haydn-boot-ksu/boot_a-ksu.img}
 vendor=${VENDOR_BOOT:-/run/media/momo5418/Data-ext4/haydn-gki-618/r3/vendor_boot_a-original.img}
 [[ $out = /* && $out != / && -f $stock && -f $vendor ]] || exit 2
@@ -52,6 +52,7 @@ groups=(
     'techpack/datarmnet/core'
     'techpack/datarmnet-ext/offload'
     'techpack/datarmnet-ext/shs'
+    'fs/ntfs3 NTFS3_FS'
 )
 echo "Output: $out"
 "${core[@]}" haydn_defconfig
@@ -99,6 +100,7 @@ printf '%s\n' msm_drm.ko msm-vidc.ko msm_kgsl.ko governor_msm_adreno_tz.ko gover
     swr_haptics_dlkm.ko cs35l41_dlkm.ko pinctrl_lpi_dlkm.ko pinctrl_wcd_dlkm.ko \
     machine_dlkm.ko native_dlkm.ko adsp_loader_dlkm.ko hdmi_dlkm.ko stub_dlkm.ko \
     camera.ko rmnet_ctl.ko rmnet_core.ko rmnet_offload.ko rmnet_shs.ko \
+    ntfs3.ko \
     > "$run/vendor/load.order"
 python3 -B scripts/haydn/pack.py "$out/core" "$stock" "$vendor" "$run/dist" "$run/vendor"
 echo "Verified image pair: $run/dist"
