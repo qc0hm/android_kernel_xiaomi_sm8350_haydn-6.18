@@ -44,6 +44,7 @@
 #include <linux/part_stat.h>
 
 #include "zram_drv.h"
+#include "zs_compat.h"
 #include "crystal_hybridswap_internal.h"
 #include "sddc/crystal_sddc.h"
 #include <linux/version.h>
@@ -3689,7 +3690,7 @@ static int zram_read_from_zspool(struct zram *zram, struct page *page,
 	struct zcomp_strm *zstrm;
 	unsigned long handle;
 	unsigned int size;
-	void *src, *dst;
+	void *src, *dst, *local_copy = NULL;
 	u32 prio;
 	int ret;
 
@@ -3710,9 +3711,10 @@ static int zram_read_from_zspool(struct zram *zram, struct page *page,
 	if (size != PAGE_SIZE) {
 		prio = zram_get_priority(zram, index);
 		zstrm = zcomp_stream_get(zram->comps[prio]);
+		local_copy = zstrm->local_copy;
 	}
 
-	src = zs_obj_read_begin(zram->mem_pool, handle, NULL);
+	src = zs_obj_read_begin(zram->mem_pool, handle, local_copy);
 	if (size == PAGE_SIZE) {
 		dst = kmap_atomic(page);
 		copy_page(dst, src);
@@ -3733,7 +3735,6 @@ static int zram_read_compressed_page(struct zram *zram, u32 index,
 {
 	unsigned long handle;
 	unsigned int obj_size;
-	void *src;
 
 	if (!dst || !size)
 		return -EINVAL;
@@ -3749,9 +3750,7 @@ static int zram_read_compressed_page(struct zram *zram, u32 index,
 	if (!obj_size || obj_size > PAGE_SIZE)
 		return -EINVAL;
 
-	src = zs_obj_read_begin(zram->mem_pool, handle, NULL);
-	memcpy(dst, src, obj_size);
-	zs_obj_read_end(zram->mem_pool, handle, src);
+	crystal_zs_read_copy(zram->mem_pool, handle, dst, obj_size);
 	*size = obj_size;
 	return 0;
 }

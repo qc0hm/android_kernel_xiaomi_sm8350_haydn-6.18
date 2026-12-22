@@ -45,6 +45,8 @@ struct zcomp_strm {
 	local_lock_t lock;
 	/* compression/decompression buffer */
 	void *buffer;
+	/* scratch page for spanning zsmalloc objects */
+	void *local_copy;
 	struct crypto_comp *tfm;
 	void *backend_data;
 	const struct zcomp_backend_ops *ops;

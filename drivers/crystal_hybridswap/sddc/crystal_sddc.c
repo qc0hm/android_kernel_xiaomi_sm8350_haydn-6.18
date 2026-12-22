@@ -29,6 +29,7 @@
 #include "../crystal_hybridswap_internal.h"
 #include "../zram_drv.h"
 #include "crystal_sddc.h"
+#include "../zs_compat.h"
 
 /*
  * 17-bit buckets keep the Huawei-style 8-way table effective on large zram
@@ -1130,11 +1131,8 @@ static void crystal_sddc_slot_state_drop_ref(struct crystal_sddc *sddc,
 
 static void crystal_sddc_copy_ref(struct crystal_sddc_ref *ref, void *dst)
 {
-	void *src;
-
-	src = zs_obj_read_begin(ref->sddc->zram->mem_pool, ref->handle, NULL);
-	memcpy(dst, src, ref->size);
-	zs_obj_read_end(ref->sddc->zram->mem_pool, ref->handle, src);
+	crystal_zs_read_copy(ref->sddc->zram->mem_pool, ref->handle, dst,
+			     ref->size);
 }
 
 static bool crystal_sddc_job_matches_locked(struct crystal_sddc *sddc,
@@ -1543,12 +1541,15 @@ crystal_sddc_rank_candidate(struct crystal_sddc *sddc,
 			return false;
 		}
 
-		source_data = zs_obj_read_begin(zram->mem_pool, ref->handle, NULL);
+		preempt_disable();
+		source_data = zs_obj_read_begin(zram->mem_pool, ref->handle,
+					       this_cpu_ptr(&crystal_zs_read_buf)->data);
 		crystal_sddc_rank_data(target, target_data, candidate,
 				       source_data, ref->size,
 				       crystal_sddc_ref_count_without_pin(ref),
 				       ranked);
 		zs_obj_read_end(zram->mem_pool, ref->handle, source_data);
+		preempt_enable();
 		crystal_sddc_ref_put(ref);
 		return true;
 	}
@@ -1581,12 +1582,15 @@ crystal_sddc_rank_candidate(struct crystal_sddc *sddc,
 			return false;
 		}
 
-		source_data = zs_obj_read_begin(zram->mem_pool, ref->handle, NULL);
+		preempt_disable();
+		source_data = zs_obj_read_begin(zram->mem_pool, ref->handle,
+					       this_cpu_ptr(&crystal_zs_read_buf)->data);
 		crystal_sddc_rank_data(target, target_data, candidate,
 				       source_data, ref->size,
 				       crystal_sddc_ref_count_without_pin(ref),
 				       ranked);
 		zs_obj_read_end(zram->mem_pool, ref->handle, source_data);
+		preempt_enable();
 		crystal_sddc_ref_put(ref);
 		return true;
 	}
@@ -1600,10 +1604,13 @@ crystal_sddc_rank_candidate(struct crystal_sddc *sddc,
 	    source_size > PAGE_SIZE || source_prio != target->prio)
 		goto unlock;
 
-	source_data = zs_obj_read_begin(zram->mem_pool, handle, NULL);
+	preempt_disable();
+	source_data = zs_obj_read_begin(zram->mem_pool, handle,
+					 this_cpu_ptr(&crystal_zs_read_buf)->data);
 	crystal_sddc_rank_data(target, target_data, candidate, source_data,
 			       source_size, 0, ranked);
 	zs_obj_read_end(zram->mem_pool, handle, source_data);
+	preempt_enable();
 	crystal_sddc_slot_unlock(zram, candidate->index);
 	return true;
 
@@ -1660,7 +1667,7 @@ static bool crystal_sddc_source_snapshot(struct crystal_sddc *sddc,
 	struct crystal_sddc_slot_state *state;
 	struct zram *zram = sddc->zram;
 	void *state_entry;
-	void *src;
+
 
 	memset(source, 0, sizeof(*source));
 	source->key.index = CRYSTAL_SDDC_NO_SLOT;
@@ -1729,9 +1736,8 @@ static bool crystal_sddc_source_snapshot(struct crystal_sddc *sddc,
 	    source->key.size > PAGE_SIZE || source->key.prio != target->prio)
 		goto unlock;
 
-	src = zs_obj_read_begin(zram->mem_pool, source->key.handle, NULL);
-	memcpy(payload, src, source->key.size);
-	zs_obj_read_end(zram->mem_pool, source->key.handle, src);
+	crystal_zs_read_copy(zram->mem_pool, source->key.handle, payload,
+			     source->key.size);
 	source->ordinary = true;
 	crystal_sddc_slot_unlock(zram, candidate->index);
 	return true;
@@ -2386,7 +2392,6 @@ static void crystal_sddc_observe_index(struct crystal_sddc *sddc,
 	u32 head_hash;
 	u32 tail_hash;
 	void *payload = workspace->ordinary;
-	void *src;
 	bool converted;
 	bool still_matches;
 
@@ -2403,9 +2408,7 @@ static void crystal_sddc_observe_index(struct crystal_sddc *sddc,
 		goto out_unlock;
 	}
 
-	src = zs_obj_read_begin(zram->mem_pool, key.handle, NULL);
-	memcpy(payload, src, key.size);
-	zs_obj_read_end(zram->mem_pool, key.handle, src);
+	crystal_zs_read_copy(zram->mem_pool, key.handle, payload, key.size);
 	crystal_sddc_slot_unlock(zram, index);
 
 	exact_hash = jhash(payload, key.size,
@@ -3159,12 +3162,17 @@ static int crystal_sddc_restore(struct crystal_sddc *sddc,
 			return -ENOMEM;
 	}
 
-	ref_data = zs_obj_read_begin(sddc->zram->mem_pool, ref->handle, NULL);
+	if (!zstrm) {
+		crystal_zs_read_copy(sddc->zram->mem_pool, ref->handle, dst,
+				     ref->size);
+		output_size = full_page ? PAGE_SIZE : ref->size;
+		goto out;
+	}
+
+	ref_data = zs_obj_read_begin(sddc->zram->mem_pool, ref->handle,
+				      zstrm->local_copy);
 	if (!delta) {
-		if (zstrm)
-			ret = zcomp_decompress(zstrm, ref_data, ref->size, dst);
-		else
-			memcpy(dst, ref_data, ref->size);
+		ret = zcomp_decompress(zstrm, ref_data, ref->size, dst);
 		zs_obj_read_end(sddc->zram->mem_pool, ref->handle, ref_data);
 		output_size = full_page ? PAGE_SIZE : ref->size;
 		goto out;
@@ -3211,7 +3219,6 @@ static int crystal_sddc_capture_locked(struct crystal_sddc *sddc, u32 index,
 	struct crystal_sddc_slot_state *state;
 	struct zram *zram = sddc->zram;
 	size_t object_size;
-	void *src;
 
 	if (index >= sddc->nr_slots)
 		return -EAGAIN;
@@ -3271,9 +3278,8 @@ static int crystal_sddc_capture_locked(struct crystal_sddc *sddc, u32 index,
 	}
 
 	*wire_size = object_size;
-	src = zs_obj_read_begin(zram->mem_pool, zram->table[index].handle, NULL);
-	memcpy(wire, src, *wire_size);
-	zs_obj_read_end(zram->mem_pool, zram->table[index].handle, src);
+	crystal_zs_read_copy(zram->mem_pool, zram->table[index].handle, wire,
+			     *wire_size);
 	if (!crystal_sddc_delta_header_valid(*ref, wire, *wire_size) ||
 	    le32_to_cpu(((struct crystal_sddc_delta_header *)wire)->target_size) !=
 		    state->target_size) {
@@ -3474,7 +3480,6 @@ int crystal_sddc_native_wb_capture(struct zram *zram, u32 index,
 	struct crystal_sddc_ref *ref = NULL;
 	const struct crystal_sddc_delta_header *header;
 	struct crystal_sddc_alias_header_v2 alias_header;
-	void *src;
 	u32 target_size;
 	u8 kind;
 	int ret = -EAGAIN;
@@ -3529,19 +3534,14 @@ int crystal_sddc_native_wb_capture(struct zram *zram, u32 index,
 			goto abort_ref;
 
 		*size = crystal_sddc_obj_size(zram, index);
-		src = zs_obj_read_begin(zram->mem_pool, zram->table[index].handle, NULL);
-		header = src;
-		if (!crystal_sddc_delta_header_valid(ref, header, *size)) {
-			zs_obj_read_end(zram->mem_pool, zram->table[index].handle, src);
+		crystal_zs_read_copy(zram->mem_pool, zram->table[index].handle,
+				     dst, *size);
+		header = dst;
+		if (!crystal_sddc_delta_header_valid(ref, header, *size))
 			goto abort_ref;
-		}
 		target_size = le32_to_cpu(header->target_size);
-		if (target_size != slot_state->target_size) {
-			zs_obj_read_end(zram->mem_pool, zram->table[index].handle, src);
+		if (target_size != slot_state->target_size)
 			goto abort_ref;
-		}
-		memcpy(dst, src, *size);
-		zs_obj_read_end(zram->mem_pool, zram->table[index].handle, src);
 	} else {
 		if (!crystal_sddc_alias_ref_valid(sddc, ref) ||
 		    zram->table[index].handle ||

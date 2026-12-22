@@ -324,7 +324,9 @@ static void zcomp_strm_free(struct zcomp_strm *zstrm)
 {
 	if (zstrm->ops && zstrm->ops->destroy)
 		zstrm->ops->destroy(zstrm);
+	vfree(zstrm->local_copy);
 	vfree(zstrm->buffer);
+	zstrm->local_copy = NULL;
 	zstrm->tfm = NULL;
 	zstrm->backend_data = NULL;
 	zstrm->buffer = NULL;
@@ -347,8 +349,9 @@ static int zcomp_strm_init(struct zcomp_strm *zstrm,
 	 * allocate 2 pages. 1 for compressed data, plus 1 extra for the
 	 * case when compressed size is larger than the original one
 	 */
+	zstrm->local_copy = vzalloc(PAGE_SIZE);
 	zstrm->buffer = vzalloc(2 * PAGE_SIZE);
-	if (!zstrm->buffer) {
+	if (!zstrm->local_copy || !zstrm->buffer) {
 		zcomp_strm_free(zstrm);
 		return -ENOMEM;
 	}

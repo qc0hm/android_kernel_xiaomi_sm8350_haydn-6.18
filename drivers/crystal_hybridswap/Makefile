@@ -2,7 +2,7 @@
 
 obj-$(CONFIG_CRYSTAL_HYBRIDSWAP) += zram.o
 
-zram-y := zcomp.o zms.o zram_drv.o core.o param.o \
+zram-y := zcomp.o zs_compat.o zms.o zram_drv.o core.o param.o \
 	zram_bridge.o memcg.o pressure.o stats.o \
 	zram_compat/backend_lz4.o zram_compat/backend_lz4hc.o \
 	zram_compat/backend_zstd.o zram_compat/backend_lzo.o \
