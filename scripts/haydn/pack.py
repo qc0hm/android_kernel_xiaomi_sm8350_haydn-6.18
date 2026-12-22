@@ -21,7 +21,7 @@ BASES = {
     # KernelSU-patched boot: the ramdisk carries init/init.real, kernelsu.ko
     # and ksu_config (bundled=1), so every build keeps KernelSU without
     # re-flashing an AnyKernel3 zip.
-    'boot': 'bb42a65d874d0b77b52825f6099b8f007d895c1f4631053074d9fa4ac593d79d',
+    'boot': 'f0b56858687b70882c6fdbe236b0633e5557f058aefebf941895ba7134fc86f2',
     'vendor_boot': 'c97199e8945b2f0f77c0b225f7b787c1a44229d559bdbb8e9cc415bb3987c948',
 }
 
