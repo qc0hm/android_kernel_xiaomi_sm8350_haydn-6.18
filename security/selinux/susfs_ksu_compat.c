@@ -55,10 +55,10 @@ static void susfs_cache_sids(void)
 	u32 sid;
 
 	sid = susfs_sid_for_context(SUSFS_KSU_DOMAIN);
-	if (sid) {
-		susfs_cached_su_sid = sid;
-		susfs_ksu_sid = sid;
-	}
+	if (!sid)
+		return;
+	susfs_cached_su_sid = sid;
+	susfs_ksu_sid = sid;
 	sid = susfs_sid_for_context(SUSFS_PRIV_APP_DOMAIN);
 	if (sid)
 		susfs_priv_app_sid = sid;
@@ -66,15 +66,19 @@ static void susfs_cache_sids(void)
 
 bool susfs_is_current_ksu_domain(void)
 {
+	const struct cred *cred = current_cred();
 	struct cred_security_struct *tsec;
 	u32 sid;
 
-	if (!susfs_cached_su_sid)
-		susfs_cache_sids();
-	if (!susfs_cached_su_sid)
+	/*
+	 * This helper is called from atomic contexts (e.g. get_anon_bdev()
+	 * under sb_lock).  Never resolve security contexts here: only compare
+	 * against the SID cached by susfs_compat_late_work_fn() in process
+	 * context.  Until the policy is loaded and cached, return false.
+	 */
+	if (!susfs_cached_su_sid || !cred->security)
 		return false;
-
-	tsec = selinux_cred(current_cred());
+	tsec = selinux_cred(cred);
 	if (!tsec)
 		return false;
 	sid = tsec->sid;
@@ -87,7 +91,7 @@ void setup_selinux(const char *domain, struct cred *cred)
 	u32 sid;
 	int err;
 
-	if (!cred || !domain)
+	if (!cred || !domain || !cred->security)
 		return;
 	tsec = selinux_cred(cred);
 	if (!tsec)
@@ -110,6 +114,10 @@ void setup_selinux(const char *domain, struct cred *cred)
 void susfs_handle_setresuid(uid_t ruid, uid_t euid, uid_t suid)
 {
 	uid_t new_uid = current_uid().val;
+
+	/* process context: safe place to resolve the ksu SID after policy load */
+	if (!susfs_cached_su_sid)
+		susfs_cache_sids();
 
 	if (ruid != (uid_t)-1)
 		new_uid = ruid;
@@ -154,10 +162,7 @@ static void susfs_compat_late_work_fn(struct work_struct *work)
 static int __init susfs_compat_init(void)
 {
 	pr_info("susfs: haydn 6.18 compat init\n");
-	susfs_cache_sids();
 	ksu_cred = prepare_creds();
-	if (ksu_cred && susfs_cached_su_sid)
-		setup_selinux(SUSFS_KSU_DOMAIN, ksu_cred);
 	susfs_init();
 	schedule_delayed_work(&susfs_compat_late_work, msecs_to_jiffies(2000));
 	return 0;
