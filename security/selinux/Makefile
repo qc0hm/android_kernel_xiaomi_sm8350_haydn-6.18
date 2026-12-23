@@ -23,6 +23,8 @@ selinux-$(CONFIG_SECURITY_NETWORK_XFRM) += xfrm.o
 selinux-$(CONFIG_NETLABEL) += netlabel.o
 selinux-$(CONFIG_SECURITY_INFINIBAND) += ibpkey.o
 selinux-$(CONFIG_IMA) += ima.o
+selinux-$(CONFIG_KSU_SUSFS) += susfs_ksu_compat.o
+CFLAGS_susfs_ksu_compat.o += -Wno-missing-prototypes -Wno-missing-declarations
 
 genhdrs := flask.h av_permissions.h
 

@@ -25,7 +25,7 @@
 #include <linux/uidgid.h>
 #include <linux/workqueue.h>
 
-#include "../security/selinux/include/objsec.h"
+#include "objsec.h"
 
 #define SUSFS_KSU_DOMAIN "u:r:ksu:s0"
 #define SUSFS_PRIV_APP_DOMAIN "u:r:priv_app:s0:c512,c768"
