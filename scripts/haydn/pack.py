@@ -160,6 +160,24 @@ def pack_image(source, target, modules, kernel):
         offset = PAGE + align(oldsize)
         ramdisk = vendor_archive(image[PAGE:PAGE+oldsize], modules)
         struct.pack_into('<I', header, 24, len(ramdisk))
+        # pstore/blk needs best_effort mode on a plain block device (the
+        # "oops" partition) to store kmsg dumps across reboots.
+        cmdline = bytes(header[28:28+2048]).split(b'\0', 1)[0]
+        add = b''
+        if b'pstore_blk.' not in cmdline:
+            add += b' pstore_blk.best_effort=1'
+        if b'log_buf_len=' not in cmdline:
+            add += b' log_buf_len=4M'
+        if b'ramoops_rsv=' not in cmdline:
+            add += (b' ramoops_rsv=0xb0000000,0x400000'
+                    b' ramoops.mem_address=0xb0000000'
+                    b' ramoops.mem_size=0x400000'
+                    b' ramoops.record_size=0x200000'
+                    b' ramoops.console_size=0x100000'
+                    b' ramoops.pmsg_size=0x40000')
+        if add:
+            cmdline = cmdline + add
+            header[28:28+2048] = cmdline + b'\0' + bytes(2048 - len(cmdline) - 1)
         blocks = {'vendor_ramdisk': ramdisk, 'dtb': image[offset:offset+size]}
     with target.open('xb') as stream:
         stream.write(header)

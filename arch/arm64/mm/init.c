@@ -48,6 +48,25 @@
 #include <asm/setup.h>
 #include <linux/sizes.h>
 #include <asm/tlb.h>
+
+/*
+ * Haydn: optional ramoops reservation, e.g.
+ *   ramoops_rsv=0xb0000000,0x400000
+ * Reserves the physical range in memblock so the pstore/ram driver can use
+ * it via ramoops.mem_address=/ramoops.mem_size= kernel parameters.
+ */
+static unsigned long long haydn_ramoops_rsv_addr;
+static unsigned long long haydn_ramoops_rsv_size;
+
+static int __init haydn_ramoops_rsv_setup(char *p)
+{
+	haydn_ramoops_rsv_addr = memparse(p, &p);
+	if (*p == ',' || *p == '$')
+		p++;
+	haydn_ramoops_rsv_size = memparse(p, &p);
+	return 0;
+}
+early_param("ramoops_rsv", haydn_ramoops_rsv_setup);
 #include <asm/alternative.h>
 #include <asm/xen/swiotlb-xen.h>
 
@@ -390,6 +409,14 @@ void __init arm64_memblock_init(void)
 		bootloader_memory_limit = memblock_end_of_DRAM();
 #endif
 	update_memory_limit();
+
+	/* Haydn: keep the ramoops buffer out of the page allocator. */
+	if (haydn_ramoops_rsv_size) {
+		memblock_reserve(haydn_ramoops_rsv_addr, haydn_ramoops_rsv_size);
+		pr_info("ramoops_rsv: reserved [%llx-%llx]\n",
+			haydn_ramoops_rsv_addr,
+			haydn_ramoops_rsv_addr + haydn_ramoops_rsv_size);
+	}
 
 	/*
 	 * Apply the memory limit if it was set. Since the kernel may be loaded

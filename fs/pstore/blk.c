@@ -343,7 +343,13 @@ static int __init pstore_blk_init(void)
 
 	return ret;
 }
-late_initcall(pstore_blk_init);
+/*
+ * Haydn: the early late_initcall() ran at 0.516s, just before the UFS
+ * controller finished probing (0.535s), so /dev/pstore-blk (dev 8:15) could
+ * not be opened (-ENXIO).  late_initcall_sync() runs after async probing,
+ * which is when the "oops" partition is actually available.
+ */
+late_initcall_sync(pstore_blk_init);
 
 static void __exit pstore_blk_exit(void)
 {
