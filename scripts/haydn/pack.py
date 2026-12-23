@@ -140,7 +140,8 @@ def pack_image(source, target, modules, kernel):
         oldsize, size = struct.unpack_from('<II', header, 8)
         offset = PAGE + align(oldsize)
         ramdisk = image[offset:offset+size]
-        files, *_ = records(gzip.decompress(ramdisk))
+        raw_ramdisk = gzip.decompress(ramdisk)
+        files, *_ = records(raw_ramdisk)
         # Clean boot: init is the literal init path. KernelSU boot: init is the
         # patched ELF and the real init is linked as init.real.
         require(files.get('init') in (b'/system/bin/init',) or
@@ -148,7 +149,7 @@ def pack_image(source, target, modules, kernel):
                 'unexpected boot init')
         ksu_path = os.environ.get("KERNELSU_KO")
         if ksu_path:
-            raw = replace_record_data(gzip.decompress(ramdisk), "kernelsu.ko",
+            raw = replace_record_data(raw_ramdisk, "kernelsu.ko",
                                       Path(ksu_path).read_bytes())
             ramdisk = gzip.compress(raw, compresslevel=9, mtime=0)
         struct.pack_into('<I', header, 8, len(kernel))

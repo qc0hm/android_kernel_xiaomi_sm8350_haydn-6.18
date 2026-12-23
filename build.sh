@@ -115,5 +115,11 @@ printf '%s\n' msm_drm.ko msm-vidc.ko msm_kgsl.ko governor_msm_adreno_tz.ko gover
     camera.ko rmnet_ctl.ko rmnet_core.ko rmnet_offload.ko rmnet_shs.ko \
     ntfs3.ko \
     > "$run/vendor/load.order"
-python3 -B scripts/haydn/pack.py "$out/core" "$stock" "$vendor" "$run/dist" "$run/vendor"
-echo "Verified image pair: $run/dist"
+# The GitHub workflow repacks boot/vendor_boot once with the freshly built
+# kernelsu.ko.  Do not compress the ramdisks here as well in CI.
+if [[ "${GITHUB_ACTIONS:-}" == "true" ]]; then
+    echo "CI run: skipping first pack.py pass; workflow will pack once with kernelsu.ko"
+else
+    python3 -B scripts/haydn/pack.py "$out/core" "$stock" "$vendor" "$run/dist" "$run/vendor"
+    echo "Verified image pair: $run/dist"
+fi

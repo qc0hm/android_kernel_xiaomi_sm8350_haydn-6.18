@@ -18,6 +18,10 @@ obj-y :=	open.o read_write.o file_table.o super.o \
 		kernel_read_file.o mnt_idmapping.o remap_range.o pidfs.o \
 		file_attr.o
 
+obj-$(CONFIG_KSU_SUSFS) += susfs.o susfs_ksu_compat.o
+CFLAGS_susfs.o += -DSUSFS_KERNEL_READ_NEW -Wno-missing-prototypes -Wno-missing-declarations
+CFLAGS_susfs_ksu_compat.o += -Wno-missing-prototypes -Wno-missing-declarations -I$(objtree)/security/selinux -I$(srctree)/security/selinux -I$(srctree)/security/selinux/include -I$(srctree)/security/selinux/ss
+
 obj-$(CONFIG_BUFFER_HEAD)	+= buffer.o mpage.o
 obj-$(CONFIG_PROC_FS)		+= proc_namespace.o
 obj-$(CONFIG_LEGACY_DIRECT_IO)	+= direct-io.o
@@ -130,3 +134,5 @@ obj-$(CONFIG_VBOXSF_FS)		+= vboxsf/
 obj-$(CONFIG_ZONEFS_FS)		+= zonefs/
 obj-$(CONFIG_BPF_LSM)		+= bpf_fs_kfuncs.o
 obj-$(CONFIG_RESCTRL_FS)	+= resctrl/
+CFLAGS_namespace.o += -Wno-missing-prototypes -Wno-missing-declarations
+CFLAGS_statfs.o += -Wno-missing-prototypes -Wno-missing-declarations
