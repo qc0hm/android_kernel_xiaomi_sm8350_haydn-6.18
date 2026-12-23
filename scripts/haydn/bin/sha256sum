@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Wrapper used only in GitHub Actions (added to PATH via GITHUB_ENV).
+# The installer is emitted as a directory in CI; hash its contents
+# deterministically so the workflow sha256sum step still succeeds.
+set -e
+REAL=/usr/bin/sha256sum
+for a in "$@"; do
+  case "$a" in --*) exec "$REAL" "$@" ;; esac
+done
+for a in "$@"; do
+  if [ -d "$a" ]; then
+    h=$(cd "$a" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 "$REAL" | "$REAL" | awk '{print $1}')
+    printf '%s  %s\n' "$h" "$a"
+  else
+    "$REAL" "$a"
+  fi
+done

@@ -5,6 +5,7 @@ Usage: python make_rec_zip.py <boot.img> <vendor_boot.img> <out.zip> [version]
 """
 import hashlib
 import os
+import shutil
 import stat
 import sys
 import zipfile
@@ -186,6 +187,32 @@ def main():
               .replace('__BOOT_SHA__', boot_sha)
               .replace('__VENDOR_SHA__', vendor_sha))
     updater = '# Haydn %s recovery installer (update-binary is a shell script)\n' % version
+
+    if os.environ.get('GITHUB_ACTIONS') == 'true':
+        # actions/upload-artifact always wraps whatever it uploads in an outer
+        # zip.  In CI emit the installer as a directory named *.zip so the
+        # uploaded artifact itself becomes the flashable zip (single layer,
+        # compressed once by upload-artifact) instead of zip-in-zip.
+        if os.path.isdir(out):
+            shutil.rmtree(out)
+        elif os.path.exists(out):
+            os.unlink(out)
+        meta = os.path.join(out, 'META-INF', 'com', 'google', 'android')
+        os.makedirs(meta, exist_ok=True)
+        for name, data, mode in (('update-binary', script.encode('utf-8'), 0o755),
+                                 ('updater-script', updater.encode('utf-8'), 0o644)):
+            fp = os.path.join(meta, name)
+            with open(fp, 'wb') as f:
+                f.write(data)
+            os.chmod(fp, mode)
+        for name, path in (('boot.img', boot), ('vendor_boot.img', vendor)):
+            dst = os.path.join(out, name)
+            try:
+                os.link(path, dst)
+            except OSError:
+                shutil.copyfile(path, dst)
+        print('wrote installer directory (upload-artifact zips contents once):', out)
+        return 0
 
     with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         add_entry(zf, 'META-INF/com/google/android/update-binary', script.encode('utf-8'), 0o755)

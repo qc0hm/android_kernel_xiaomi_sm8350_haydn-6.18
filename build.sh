@@ -118,6 +118,10 @@ printf '%s\n' msm_drm.ko msm-vidc.ko msm_kgsl.ko governor_msm_adreno_tz.ko gover
 # The GitHub workflow repacks boot/vendor_boot once with the freshly built
 # kernelsu.ko.  Do not compress the ramdisks here as well in CI.
 if [[ "${GITHUB_ACTIONS:-}" == "true" ]]; then
+    if [[ -n "${GITHUB_ENV:-}" ]]; then
+        repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+        echo "PATH=$repo_root/scripts/haydn/bin:$PATH" >> "$GITHUB_ENV"
+    fi
     echo "CI run: skipping first pack.py pass; workflow will pack once with kernelsu.ko"
 else
     python3 -B scripts/haydn/pack.py "$out/core" "$stock" "$vendor" "$run/dist" "$run/vendor"
