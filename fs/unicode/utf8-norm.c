@@ -408,6 +408,48 @@ ssize_t utf8nlen(const struct unicode_map *um, enum utf8_normalization n,
 }
 
 /*
+ * Reject file names that contain Default_Ignorable_Code_Point characters
+ * (zero-width space U+200B, ZWNJ, ZWJ, BOM, ...).
+ *
+ * The normalisation forms silently drop these code points, which is what
+ * lets a caller smuggle "Android<ZWSP>data" past a userspace daemon (it
+ * does ASCII-only comparison) while the kernel still resolves the real
+ * "Android/data" directory.  Refusing such names here keeps kernel and
+ * userspace agreeing on what a path is.
+ */
+static bool utf8_has_ignorable(const struct unicode_map *um,
+		enum utf8_normalization n, const char *s, size_t len)
+{
+	utf8leaf_t *leaf;
+	const char *end;
+	unsigned char hangul[UTF8HANGULLEAF];
+
+	if (!um || !s || !len)
+		return false;
+
+	/* Skip a leading UTF-8 continuation byte, matching utf8ncursor(). */
+	if ((*s & 0xC0) == 0x80)
+		return false;
+
+	end = s + len;
+	while (s < end) {
+		size_t clen = utf8clen(s);
+
+		if (!clen || s + clen > end)
+			break;
+
+		leaf = utf8nlookup(um, n, hangul, s, len);
+		if (leaf && LEAF_CCC(leaf) == DECOMPOSE && LEAF_STR(leaf)[0] == '\0')
+			return true;
+
+		s += clen;
+		len -= clen;
+	}
+
+	return false;
+}
+
+/*
  * Set up an utf8cursor for use by utf8byte().
  *
  *   u8c    : pointer to cursor.
@@ -437,6 +479,9 @@ int utf8ncursor(struct utf8cursor *u8c, const struct unicode_map *um,
 		return -1;
 	/* The first byte of s may not be an utf8 continuation. */
 	if (len > 0 && (*s & 0xC0) == 0x80)
+		return -1;
+	/* Reject names carrying zero-width / default-ignorable code points. */
+	if (utf8_has_ignorable(um, n, s, len))
 		return -1;
 	return 0;
 }
