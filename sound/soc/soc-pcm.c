@@ -1629,8 +1629,12 @@ int dpcm_add_paths(struct snd_soc_pcm_runtime *fe, int stream,
 	struct snd_pcm_substream *fe_substream = snd_soc_dpcm_get_substream(fe, stream);
 	int i, new = 0, err;
 
-	/* don't connect if FE is not running */
-	if (!fe_substream->runtime && !fe->fe_compr)
+	/* don't connect if FE is not running or its PCM substream is not open yet.
+	 * Vendor DAPM routing updates can arrive before the FE PCM is opened; in
+	 * that case snd_soc_dpcm_get_substream() returns NULL and dereferencing
+	 * fe_substream->runtime causes an OOPS/panic during VoIP call setup.
+	 */
+	if (!fe_substream || (!fe_substream->runtime && !fe->fe_compr))
 		return new;
 
 	/* Create any new FE <--> BE connections */
