@@ -5,7 +5,7 @@
 set -e
 REAL=/usr/bin/sha256sum
 for a in "$@"; do
-  case "$a" in --*) exec "$REAL" "$@" ;; esac
+  case "$a" in -*) exec "$REAL" "$@" ;; esac
 done
 for a in "$@"; do
   if [ -d "$a" ]; then
