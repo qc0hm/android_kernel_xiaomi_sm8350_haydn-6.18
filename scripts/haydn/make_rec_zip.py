@@ -4,7 +4,9 @@
 Usage: python make_rec_zip.py <boot.img> <vendor_boot.img> <out.zip> [version]
 """
 import hashlib
+import io
 import os
+from pathlib import Path
 import stat
 import sys
 import zipfile
@@ -145,6 +147,39 @@ if ! verify_part "$VENDOR_DEV" "$VENDOR_SHA" "VNDRBOOT" "vendor_boot$slot"; then
   exit 1
 fi
 
+# --- SUSFS KernelSU module bundled in this installer ---
+SUSFS_MOD="susfs_guard_lkm-module-haydn-arm64.zip"
+SUSFS_STAGED="$TMP/$SUSFS_MOD"
+if unzip -o "$ZIPFILE" "$SUSFS_MOD" -d "$TMP" >/dev/null 2>&1 && [ -f "$SUSFS_STAGED" ]; then
+  SUSFS_INSTALLED=0
+  if [ -d /data/adb/modules ] && [ -w /data/adb/modules ]; then
+    MODDIR=/data/adb/modules/susfs_guard_lkm
+    rm -rf "$MODDIR"
+    if mkdir -p "$MODDIR" && unzip -o "$SUSFS_STAGED" -d "$MODDIR" >/dev/null 2>&1; then
+      chmod 0755 "$MODDIR/post-fs-data.sh" "$MODDIR/early-dispatch.sh" "$MODDIR/load.sh" "$MODDIR/uninstall.sh" "$MODDIR/bin/susfs_insmod" 2>/dev/null
+      chmod 0644 "$MODDIR/module.prop" "$MODDIR/kmi.sh" "$MODDIR/kmis" "$MODDIR"/lib/*.ko 2>/dev/null
+      touch "$MODDIR/skip_mount"
+      if mkdir -p /data/adb/post-fs-data.d 2>/dev/null && cp "$MODDIR/early-dispatch.sh" /data/adb/post-fs-data.d/00-susfs-guard-lkm.sh 2>/dev/null; then
+        chmod 0755 /data/adb/post-fs-data.d/00-susfs-guard-lkm.sh
+      fi
+      SUSFS_INSTALLED=1
+    fi
+  fi
+  if [ "$SUSFS_INSTALLED" = 1 ]; then
+    ui_print "- SUSFS 模块已安装到 /data/adb/modules/susfs_guard_lkm"
+    ui_print "  重启后由 KernelSU 自动加载"
+  else
+    if cp "$SUSFS_STAGED" "/sdcard/$SUSFS_MOD" 2>/dev/null; then
+      ui_print "- SUSFS 模块已复制到 /sdcard/$SUSFS_MOD"
+      ui_print "  重启后在 SukiSU 管理器中刷入该模块并再次重启"
+    else
+      ui_print "- [!] 无法写入 /data 或 /sdcard，请手动提取安装包内 $SUSFS_MOD"
+    fi
+  fi
+else
+  ui_print "- [!] 安装包内未找到 $SUSFS_MOD"
+fi
+
 rm -rf "$TMP"
 set_progress 1.0 0
 ui_print "========================================"
@@ -171,6 +206,30 @@ def add_entry(zf, name, data, mode=0o644):
     zf.writestr(zi, data)
 
 
+def build_susfs_module(ko_path):
+    """Build the KernelSU module zip carrying the haydn SUSFS guard LKM."""
+    scripts = Path(__file__).resolve().parent / 'susfs_module'
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+        for name in ('module.prop', 'post-fs-data.sh', 'early-dispatch.sh',
+                     'kmi.sh', 'customize.sh', 'load.sh', 'uninstall.sh', 'kmis'):
+            mode = 0o755 if name.endswith('.sh') else 0o644
+            zi = zipfile.ZipInfo(name, date_time=(2026, 12, 18, 0, 0, 0))
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            zi.external_attr = (stat.S_IFREG | mode) << 16
+            zf.writestr(zi, (scripts / name).read_bytes())
+        zi = zipfile.ZipInfo('bin/susfs_insmod', date_time=(2026, 12, 18, 0, 0, 0))
+        zi.compress_type = zipfile.ZIP_DEFLATED
+        zi.external_attr = (stat.S_IFREG | 0o755) << 16
+        zf.writestr(zi, (scripts / 'bin' / 'susfs_insmod').read_bytes())
+        zi = zipfile.ZipInfo('lib/susfs_guard_lkm-android17-6.18.ko',
+                             date_time=(2026, 12, 18, 0, 0, 0))
+        zi.compress_type = zipfile.ZIP_DEFLATED
+        zi.external_attr = (stat.S_IFREG | 0o644) << 16
+        zf.writestr(zi, ko_path.read_bytes())
+    return buf.getvalue()
+
+
 def main():
     if len(sys.argv) < 4:
         print(__doc__)
@@ -181,6 +240,17 @@ def main():
     vendor_sha = sha256(vendor)
     print('boot.img', os.path.getsize(boot), boot_sha)
     print('vendor_boot.img', os.path.getsize(vendor), vendor_sha)
+    ko_candidates = [
+        Path(boot).resolve().parent.parent / 'susfs' / 'susfs_guard_lkm.ko',
+        Path(__file__).resolve().parents[2] / 'out' / 'susfs' / 'susfs_guard_lkm.ko',
+    ]
+    susfs_ko = next((p for p in ko_candidates if p.is_file()), None)
+    susfs_mod = build_susfs_module(susfs_ko) if susfs_ko else None
+    if susfs_mod:
+        print('susfs_guard_lkm.ko', os.path.getsize(susfs_ko), sha256(susfs_ko))
+        print('susfs KSU module', len(susfs_mod), hashlib.sha256(susfs_mod).hexdigest())
+    else:
+        print('WARNING: susfs_guard_lkm.ko not found; installer will not bundle SUSFS module')
 
     script = (UPDATE_BINARY_TEMPLATE
               .replace('__BOOT_SHA__', boot_sha)
@@ -197,6 +267,12 @@ def main():
             with open(path, 'rb') as f, zf.open(zi, 'w') as w:
                 for chunk in iter(lambda: f.read(1 << 20), b''):
                     w.write(chunk)
+        if susfs_mod:
+            zi = zipfile.ZipInfo('susfs_guard_lkm-module-haydn-arm64.zip',
+                                 date_time=(2026, 12, 18, 0, 0, 0))
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            zi.external_attr = (stat.S_IFREG | 0o644) << 16
+            zf.writestr(zi, susfs_mod)
 
     print('wrote', out, os.path.getsize(out), sha256(out))
     return 0

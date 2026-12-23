@@ -93,6 +93,15 @@ for group in "${groups[@]}"; do
         extra_syms=${extra_syms:+$extra_syms }$symvers
     fi
 done
+# Build the SUSFS guard LKM against this exact kernel build (same vermagic and CRCs).
+# It is loaded at boot by the bundled KernelSU module scripts (susfs_insmod -p).
+susfs_out="$out/susfs"
+mkdir -p "$susfs_out"
+make -C "$out/core" ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$jobs" \
+    M="$src/susfs4ksu-lkm/kernel" MO="$susfs_out" KBUILD_MODPOST_WARN=1 modules
+[[ -s "$susfs_out/susfs_guard_lkm.ko" ]] || { echo "susfs_guard_lkm.ko build failed"; exit 1; }
+echo "SUSFS LKM: $susfs_out/susfs_guard_lkm.ko"
+
 # The packer rejects missing, extra, duplicate or dependency-inverted entries.
 printf '%s\n' msm_drm.ko msm-vidc.ko msm_kgsl.ko governor_msm_adreno_tz.ko governor_gpubw_mon.ko synx-driver.ko ir-spi.ko nfc_i2c.ko xiaomifp.ko fpc1020_tee.ko \
     qti_amoled_ecm.ko qti_battery_charger.ko qcom-spmi-wled.ko leds-qti-flash.ko \

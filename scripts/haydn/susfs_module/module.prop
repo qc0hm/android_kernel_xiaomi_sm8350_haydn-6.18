@@ -1,0 +1,6 @@
+id=susfs_guard_lkm
+name=SUSFS Guard (LKM) for Haydn 6.18
+version=v2.4.0-r9-haydn
+versionCode=1797762805
+author=inforcqb (haydn 6.18 build)
+description=SUSFS guard LKM built against this Haydn 6.18 kernel. Loaded on boot by post-fs-data; loader only, no rules.
