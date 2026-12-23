@@ -2731,7 +2731,7 @@ static int zram_decode_zms_payload(struct zram *zram, struct page *page,
 	dst = kmap_atomic(page);
 	ret = zcomp_decompress(zstrm, buf, stored_size, dst);
 	kunmap_atomic(dst);
-	zcomp_stream_put(zram->comps[prio]);
+	zcomp_stream_put(zstrm);
 
 	return ret;
 }
@@ -3724,7 +3724,7 @@ static int zram_read_from_zspool(struct zram *zram, struct page *page,
 		dst = kmap_atomic(page);
 		ret = zcomp_decompress(zstrm, src, size, dst);
 		kunmap_atomic(dst);
-		zcomp_stream_put(zram->comps[prio]);
+		zcomp_stream_put(zstrm);
 	}
 	zs_obj_read_end(zram->mem_pool, handle, src);
 	return ret;
@@ -3969,7 +3969,7 @@ compress_again:
 	kunmap_atomic(src);
 
 	if (unlikely(ret)) {
-		zcomp_stream_put(zram->comps[ZRAM_PRIMARY_COMP]);
+		zcomp_stream_put(zstrm);
 		pr_err("Compression failed! err=%d\n", ret);
 		if (!IS_ERR_VALUE(handle))
 			zs_free(zram->mem_pool, handle);
@@ -4000,7 +4000,7 @@ compress_again:
 				__GFP_MOVABLE |
 				__GFP_CMA, NUMA_NO_NODE);
 	if (IS_ERR_VALUE(handle)) {
-		zcomp_stream_put(zram->comps[ZRAM_PRIMARY_COMP]);
+		zcomp_stream_put(zstrm);
 		atomic64_inc(&zram->stats.writestall);
 		handle = zs_malloc(zram->mem_pool, comp_len,
 				GFP_NOIO | __GFP_HIGHMEM |
@@ -4024,7 +4024,7 @@ compress_again:
 	update_used_max(zram, alloced_pages);
 
 	if (zram->limit_pages && alloced_pages > zram->limit_pages) {
-		zcomp_stream_put(zram->comps[ZRAM_PRIMARY_COMP]);
+		zcomp_stream_put(zstrm);
 		zs_free(zram->mem_pool, handle);
 		return -ENOMEM;
 	}
@@ -4036,7 +4036,7 @@ compress_again:
 	if (comp_len == PAGE_SIZE)
 		kunmap_atomic(src);
 
-	zcomp_stream_put(zram->comps[ZRAM_PRIMARY_COMP]);
+	zcomp_stream_put(zstrm);
 	prep->handle = handle;
 	prep->comp_len = comp_len;
 	prep->prio = ZRAM_PRIMARY_COMP;
@@ -5040,7 +5040,7 @@ static int zram_recompress(struct zram *zram, u32 index, struct page *page,
 		kunmap_atomic(src);
 
 		if (ret) {
-			zcomp_stream_put(zram->comps[prio]);
+			zcomp_stream_put(zstrm);
 			return ret;
 		}
 
@@ -5050,7 +5050,7 @@ static int zram_recompress(struct zram *zram, u32 index, struct page *page,
 		/* Continue until we make progress */
 		if (class_index_new >= class_index_old ||
 		    (threshold && comp_len_new >= threshold)) {
-			zcomp_stream_put(zram->comps[prio]);
+			zcomp_stream_put(zstrm);
 			continue;
 		}
 
@@ -5079,12 +5079,15 @@ static int zram_recompress(struct zram *zram, u32 index, struct page *page,
 		 */
 		if (num_recomps == zram->num_active_comps - 1)
 			zram_set_flag(zram, index, ZRAM_INCOMPRESSIBLE);
+		zcomp_stream_put(zstrm);
 		return 0;
 	}
 
 	/* Successful recompression but above threshold */
-	if (threshold && comp_len_new >= threshold)
+	if (threshold && comp_len_new >= threshold) {
+		zcomp_stream_put(zstrm);
 		return 0;
+	}
 
 	/*
 	 * No direct reclaim (slow path) for handle allocation and no
@@ -5099,12 +5102,12 @@ static int zram_recompress(struct zram *zram, u32 index, struct page *page,
 			       __GFP_HIGHMEM |
 			       __GFP_MOVABLE, NUMA_NO_NODE);
 	if (IS_ERR_VALUE(handle_new)) {
-		zcomp_stream_put(zram->comps[prio]);
+		zcomp_stream_put(zstrm);
 		return PTR_ERR((void *)handle_new);
 	}
 
 	zs_obj_write(zram->mem_pool, handle_new, (void *)zstrm->buffer, comp_len_new);
-	zcomp_stream_put(zram->comps[prio]);
+	zcomp_stream_put(zstrm);
 
 	memcg_id = zram->table[index].memcg_id;
 	zram_free_page(zram, index, CRYSTAL_SDDC_RELEASE_RECOMPRESS);

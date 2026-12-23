@@ -786,7 +786,7 @@ static int crystal_sddc_hash_stream_page(struct crystal_sddc *sddc,
 	if (!zstrm)
 		return -ENOMEM;
 	ret = zcomp_decompress(zstrm, stream, stream_size, scratch_page);
-	zcomp_stream_put(comp);
+	zcomp_stream_put(zstrm);
 	if (ret)
 		return -EIO;
 
@@ -2098,7 +2098,7 @@ static bool crystal_sddc_try_delta_from_source(struct crystal_sddc *sddc,
 		memcpy(delta, zstrm->buffer, delta_len);
 	else
 		delta = NULL;
-	zcomp_stream_put(sddc->zram->comps[target->prio]);
+	zcomp_stream_put(zstrm);
 	if (!delta) {
 		atomic64_inc(&sddc->stats.delta_no_gain);
 		goto out;
@@ -2121,7 +2121,7 @@ static bool crystal_sddc_try_delta_from_source(struct crystal_sddc *sddc,
 		proof_ret = zcomp_decompress_delta(zstrm, delta, delta_len,
 				workspace->ref_data, source->key.size,
 				workspace->proof, &proof_len);
-		zcomp_stream_put(sddc->zram->comps[target->prio]);
+		zcomp_stream_put(zstrm);
 		if (proof_ret || proof_len != target->size) {
 			atomic64_inc(&sddc->stats.delta_proof_failures);
 			goto out;
@@ -3203,7 +3203,7 @@ static int crystal_sddc_restore(struct crystal_sddc *sddc,
 
 out:
 	if (zstrm)
-		zcomp_stream_put(comp);
+		zcomp_stream_put(zstrm);
 	if (ret)
 		return -EIO;
 	*size = output_size;
