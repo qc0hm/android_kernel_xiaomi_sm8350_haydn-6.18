@@ -222,6 +222,9 @@ struct zram_memcg_stats_entry {
 	atomic64_t writeback_original_size;
 };
 
+#define ZRAM_PARTIAL_WRITE_LOCK_BITS	6
+#define ZRAM_PARTIAL_WRITE_LOCKS	(1 << ZRAM_PARTIAL_WRITE_LOCK_BITS)
+
 struct zram {
 	struct zram_table_entry *table;
 	struct zs_pool *mem_pool;
@@ -234,6 +237,14 @@ struct zram {
 	spinlock_t sddc_lock;
 	/* Prevent concurrent execution of device init */
 	struct rw_semaphore init_lock;
+	/*
+	 * Serialize outer bio I/O against metadata, SDDC and ZMS teardown or
+	 * publication. Only outer bio entry and teardown paths may hold it;
+	 * inner helpers never acquire it (avoids recursive rwsem deadlock).
+	 */
+	struct rw_semaphore bio_meta_lock;
+	/* Striped mutexes serializing partial write RMW with slot writes. */
+	struct mutex partial_write_locks[ZRAM_PARTIAL_WRITE_LOCKS];
 	/* Protect private zram lifetime independently from struct device refs. */
 	spinlock_t ref_lock;
 	refcount_t refcount;

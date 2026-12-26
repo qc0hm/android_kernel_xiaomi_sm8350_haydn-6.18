@@ -26,6 +26,7 @@
 #include <linux/ktime.h>
 #include <linux/bio.h>
 #include <linux/bitops.h>
+#include <linux/major.h>
 #include <linux/blkdev.h>
 #include <linux/buffer_head.h>
 #include <linux/device.h>
@@ -1122,6 +1123,7 @@ static int zram_set_backing_dev(struct zram *zram, const char *buf, size_t len,
 		return -ENOMEM;
 
 	down_write(&zram->init_lock);
+	down_write(&zram->bio_meta_lock);
 	late_bind = init_done(zram);
 	if (late_bind && !allow_late) {
 		pr_info("Can't setup backing device for initialized device\n");
@@ -1158,7 +1160,7 @@ static int zram_set_backing_dev(struct zram *zram, const char *buf, size_t len,
 		goto out;
 	}
 
-	backing_dev = filp_open_block(path, O_RDWR | O_LARGEFILE, 0);
+	backing_dev = filp_open_block(path, O_RDWR | O_LARGEFILE | O_EXCL, 0);
 	if (IS_ERR(backing_dev)) {
 		err = PTR_ERR(backing_dev);
 		chs_log(CHS_LOG_ERR,
@@ -1182,6 +1184,25 @@ static int zram_set_backing_dev(struct zram *zram, const char *buf, size_t len,
 
 	bdev = I_BDEV(inode);
 
+	/* Never use this zram (or another zram) as its backing store. */
+	if (bdev == zram->disk->part0 || MAJOR(bdev->bd_dev) == zram_major) {
+		err = -EINVAL;
+		chs_log(CHS_LOG_ERR,
+			"backing_dev bind rejected zram/self path=%s ret=%d\n",
+			path, err);
+		goto out;
+	}
+	/* Like upstream, allow loop or partitions explicitly labeled zramwb. */
+	if (MAJOR(bdev->bd_dev) != LOOP_MAJOR &&
+	    (!bdev->bd_meta_info ||
+	     strcmp(bdev->bd_meta_info->volname, "zramwb"))) {
+		err = -EPERM;
+		chs_log(CHS_LOG_ERR,
+			"backing_dev bind rejected non-wb device path=%s ret=%d\n",
+			path, err);
+		goto out;
+	}
+
 	backing_pages = i_size_read(inode) >> PAGE_SHIFT;
 	/* Refuse to use zero sized device (also prevents self reference) */
 	if (!backing_pages) {
@@ -1200,13 +1221,11 @@ static int zram_set_backing_dev(struct zram *zram, const char *buf, size_t len,
 	}
 	nr_pages = (unsigned long)backing_pages;
 
-	err = set_blocksize(backing_dev, PAGE_SIZE);
-	if (err) {
-		chs_log(CHS_LOG_ERR,
-			"backing_dev set blocksize failed path=%s late=%d ret=%d\n",
-			path, late_bind, err);
-		goto out;
-	}
+	/*
+	 * ZMS submits page-sized bios directly to bdev (same as upstream 6.18
+	 * writeback). Calling set_blocksize() on a filp_open_block() file fails
+	 * with -EINVAL because file->private_data is not a bdev holder.
+	 */
 
 	zms = zms_create(bdev, nr_pages,
 			 late_bind ? zram_pages_snapshot(zram) : 1,
@@ -1223,6 +1242,7 @@ static int zram_set_backing_dev(struct zram *zram, const char *buf, size_t len,
 	zram->backing_dev = backing_dev;
 	zram->zms = zms;
 	zram_zms_start_gc(zram);
+	up_write(&zram->bio_meta_lock);
 	up_write(&zram->init_lock);
 
 	pr_info("setup backing device %s%s\n", path,
@@ -1239,6 +1259,7 @@ out:
 	if (backing_dev)
 		filp_close(backing_dev, NULL);
 
+	up_write(&zram->bio_meta_lock);
 	up_write(&zram->init_lock);
 
 	kfree(file_name);
@@ -3038,6 +3059,7 @@ static int __comp_algorithm_store(struct zram *zram, u32 prio, const char *buf)
 {
 	char *compressor;
 	size_t sz;
+	int err;
 
 #if IS_ENABLED(CONFIG_CRYSTAL_HYBRIDSWAP_ZRAM_LOCK_DEF_COMP)
 	/*
@@ -3070,11 +3092,11 @@ static int __comp_algorithm_store(struct zram *zram, u32 prio, const char *buf)
 		return -EINVAL;
 	}
 
+	mutex_lock(&zram->sddc_lifecycle_lock);
 	down_write(&zram->init_lock);
 	if (init_done(zram)) {
 		u32 p;
 		struct zcomp *new_comp;
-		int err;
 
 		/* Only safe when swap is off and no pages are stored in this zram. */
 		if (prio != ZRAM_PRIMARY_COMP ||
@@ -3082,18 +3104,18 @@ static int __comp_algorithm_store(struct zram *zram, u32 prio, const char *buf)
 		    atomic64_read(&zram->stats.pages_stored) ||
 		    (IS_ENABLED(CONFIG_CRYSTAL_HYBRIDSWAP_ZRAM_WRITEBACK) &&
 		     atomic64_read(&zram->stats.bd_count))) {
-			up_write(&zram->init_lock);
-			kfree(compressor);
+			err = -EBUSY;
 			pr_info("Can't change algorithm for initialized device\n");
-			return -EBUSY;
+			goto out_free;
 		}
 
-		mutex_lock(&zram->sddc_lifecycle_lock);
+		down_write(&zram->bio_meta_lock);
 		sync_blockdev(zram->disk->part0);
 		crystal_sddc_stop(zram);
 		crystal_sddc_destroy(zram);
 		zram_destroy_comps(zram);
 		comp_algorithm_set(zram, prio, compressor);
+		compressor = NULL; /* owned by zram->comp_algs now */
 		for (p = 0; p < ZRAM_MAX_COMPS; p++) {
 			if (!zram->comp_algs[p])
 				continue;
@@ -3115,15 +3137,14 @@ static int __comp_algorithm_store(struct zram *zram, u32 prio, const char *buf)
 					}
 				}
 				crystal_sddc_create(zram, zram->disksize >> PAGE_SHIFT);
-				mutex_unlock(&zram->sddc_lifecycle_lock);
-				up_write(&zram->init_lock);
-				return err;
+				up_write(&zram->bio_meta_lock);
+				goto out_free;
 			}
 			zram->comps[p] = new_comp;
 			zram->num_active_comps++;
 		}
 		err = crystal_sddc_create(zram, zram->disksize >> PAGE_SHIFT);
-		mutex_unlock(&zram->sddc_lifecycle_lock);
+		up_write(&zram->bio_meta_lock);
 		if (err) {
 			zram_destroy_comps(zram);
 			comp_algorithm_set(zram, ZRAM_PRIMARY_COMP,
@@ -3137,17 +3158,24 @@ static int __comp_algorithm_store(struct zram *zram, u32 prio, const char *buf)
 					zram->num_active_comps++;
 				}
 			}
-			up_write(&zram->init_lock);
-			return err;
+			goto out_free;
 		}
 		up_write(&zram->init_lock);
-		pr_info("comp_algorithm: switched to \"%s\"\n", compressor);
+		mutex_unlock(&zram->sddc_lifecycle_lock);
+		pr_info("comp_algorithm: switched to \"%s\"\n", zram->comp_algs[prio]);
 		return 0;
 	}
 
 	comp_algorithm_set(zram, prio, compressor);
 	up_write(&zram->init_lock);
+	mutex_unlock(&zram->sddc_lifecycle_lock);
 	return 0;
+
+out_free:
+	up_write(&zram->init_lock);
+	mutex_unlock(&zram->sddc_lifecycle_lock);
+	kfree(compressor);
+	return err;
 }
 
 static ssize_t comp_algorithm_show(struct device *dev,
@@ -3854,8 +3882,10 @@ retry:
 		zram_consume_prefetched(zram, index);
 		if (crystal_sddc_slot_allocated_locked(zram, index)) {
 			ret = crystal_sddc_read_page_locked(zram, page, index);
-			if (ret == -EAGAIN)
+			if (ret == -EAGAIN) {
+				cond_resched();
 				goto retry;
+			}
 		} else {
 			/* Ordinary zspool reads retain the slot lock. */
 			ret = zram_read_from_zspool(zram, page, index);
@@ -4995,12 +5025,21 @@ release_init_lock:
 static int zram_bvec_write_partial(struct zram *zram, struct bio_vec *bvec,
 				   u32 index, int offset)
 {
+	struct mutex *rwlock =
+		&zram->partial_write_locks[index & (ZRAM_PARTIAL_WRITE_LOCKS - 1)];
 	struct page *page = alloc_page(GFP_NOIO);
 	u64 memcg_id;
 	int ret;
 
 	if (!page)
 		return -ENOMEM;
+
+	/*
+	 * Serialize the read-modify-write cycle against other partial writes
+	 * and full-page writes to the same stripe. Slot locks are taken only
+	 * inside read/write helpers, after this mutex.
+	 */
+	mutex_lock(rwlock);
 
 	memcg_id = zram_page_memcg_id(bvec->bv_page);
 	if (!memcg_id) {
@@ -5025,6 +5064,7 @@ static int zram_bvec_write_partial(struct zram *zram, struct bio_vec *bvec,
 		memcpy_from_bvec(page_address(page) + offset, bvec);
 		ret = zram_write_page_with_memcg(zram, page, index, memcg_id);
 	}
+	mutex_unlock(rwlock);
 	__free_page(page);
 	return ret;
 }
@@ -5032,9 +5072,17 @@ static int zram_bvec_write_partial(struct zram *zram, struct bio_vec *bvec,
 static int zram_bvec_write(struct zram *zram, struct bio_vec *bvec,
 			   u32 index, int offset)
 {
+	struct mutex *rwlock =
+		&zram->partial_write_locks[index & (ZRAM_PARTIAL_WRITE_LOCKS - 1)];
+	int ret;
+
 	if (is_partial_io(bvec, offset))
 		return zram_bvec_write_partial(zram, bvec, index, offset);
-	return zram_write_page(zram, bvec->bv_page, index);
+
+	mutex_lock(rwlock);
+	ret = zram_write_page(zram, bvec->bv_page, index);
+	mutex_unlock(rwlock);
+	return ret;
 }
 
 #ifdef CONFIG_CRYSTAL_HYBRIDSWAP_ZRAM_MULTI_COMP
@@ -5327,6 +5375,15 @@ static void zram_bio_discard(struct zram *zram, struct bio *bio)
 	u32 index = bio->bi_iter.bi_sector >> SECTORS_PER_PAGE_SHIFT;
 	u32 offset = (bio->bi_iter.bi_sector & (SECTORS_PER_PAGE - 1)) <<
 			SECTOR_SHIFT;
+	u32 max_pages;
+
+	down_read(&zram->bio_meta_lock);
+	if (!init_done(zram)) {
+		up_read(&zram->bio_meta_lock);
+		bio_endio(bio);
+		return;
+	}
+	max_pages = zram->disksize >> PAGE_SHIFT;
 
 	/*
 	 * zram manages data in physical block size units. Because logical block
@@ -5340,13 +5397,15 @@ static void zram_bio_discard(struct zram *zram, struct bio *bio)
 	 */
 	if (offset) {
 		if (n <= (PAGE_SIZE - offset))
-			return;
+			goto end_bio;
 
 		n -= (PAGE_SIZE - offset);
 		index++;
 	}
 
 	while (n >= PAGE_SIZE) {
+		if (index >= max_pages)
+			break;
 		zram_slot_lock(zram, index);
 		if (zram_test_flag(zram, index, ZRAM_UNDER_WB)) {
 			zram_slot_unlock(zram, index);
@@ -5361,6 +5420,8 @@ static void zram_bio_discard(struct zram *zram, struct bio *bio)
 		n -= PAGE_SIZE;
 	}
 
+end_bio:
+	up_read(&zram->bio_meta_lock);
 	bio_endio(bio);
 }
 
@@ -5370,6 +5431,7 @@ static void zram_bio_read(struct zram *zram, struct bio *bio)
 	struct bvec_iter iter = bio->bi_iter;
 	u32 index = iter.bi_sector >> SECTORS_PER_PAGE_SHIFT;
 	u32 offset = (iter.bi_sector & (SECTORS_PER_PAGE - 1)) << SECTOR_SHIFT;
+	u32 max_pages;
 
 	if (!iter.bi_size) {
 		bio_end_io_acct(bio, start_time);
@@ -5377,7 +5439,22 @@ static void zram_bio_read(struct zram *zram, struct bio *bio)
 		return;
 	}
 
+	down_read(&zram->bio_meta_lock);
+	if (!init_done(zram)) {
+		up_read(&zram->bio_meta_lock);
+		bio->bi_status = BLK_STS_IOERR;
+		bio_end_io_acct(bio, start_time);
+		bio_endio(bio);
+		return;
+	}
+	max_pages = zram->disksize >> PAGE_SHIFT;
+
 	do {
+		if (index >= max_pages) {
+			atomic64_inc(&zram->stats.failed_reads);
+			bio->bi_status = BLK_STS_IOERR;
+			break;
+		}
 		struct bio_vec bv = bio_iter_iovec(bio, iter);
 
 		bv.bv_len = min_t(u32, bv.bv_len, PAGE_SIZE - offset);
@@ -5406,6 +5483,7 @@ static void zram_bio_read(struct zram *zram, struct bio *bio)
 		}
 	} while (iter.bi_size);
 
+	up_read(&zram->bio_meta_lock);
 	bio_end_io_acct(bio, start_time);
 	bio_endio(bio);
 }
@@ -5416,6 +5494,7 @@ static void zram_bio_write(struct zram *zram, struct bio *bio)
 	struct bvec_iter iter = bio->bi_iter;
 	u32 index = iter.bi_sector >> SECTORS_PER_PAGE_SHIFT;
 	u32 offset = (iter.bi_sector & (SECTORS_PER_PAGE - 1)) << SECTOR_SHIFT;
+	u32 max_pages;
 	int ret;
 
 	if (!iter.bi_size) {
@@ -5424,7 +5503,22 @@ static void zram_bio_write(struct zram *zram, struct bio *bio)
 		return;
 	}
 
+	down_read(&zram->bio_meta_lock);
+	if (!init_done(zram)) {
+		up_read(&zram->bio_meta_lock);
+		bio->bi_status = BLK_STS_IOERR;
+		bio_end_io_acct(bio, start_time);
+		bio_endio(bio);
+		return;
+	}
+	max_pages = zram->disksize >> PAGE_SHIFT;
+
 	do {
+		if (index >= max_pages) {
+			atomic64_inc(&zram->stats.failed_writes);
+			bio->bi_status = BLK_STS_IOERR;
+			break;
+		}
 		struct bio_vec bv = bio_iter_iovec(bio, iter);
 
 		bv.bv_len = min_t(u32, bv.bv_len, PAGE_SIZE - offset);
@@ -5453,6 +5547,7 @@ static void zram_bio_write(struct zram *zram, struct bio *bio)
 		}
 	} while (iter.bi_size);
 
+	up_read(&zram->bio_meta_lock);
 	bio_end_io_acct(bio, start_time);
 	bio_endio(bio);
 }
@@ -5581,6 +5676,7 @@ static void zram_reset_device(struct zram *zram)
 	mutex_lock(&zram->sddc_lifecycle_lock);
 	crystal_sddc_stop(zram);
 	down_write(&zram->init_lock);
+	down_write(&zram->bio_meta_lock);
 
 	disksize = zram->disksize;
 	zram->limit_pages = 0;
@@ -5600,6 +5696,7 @@ static void zram_reset_device(struct zram *zram)
 	reset_bdev(zram);
 
 	comp_algorithm_set(zram, ZRAM_PRIMARY_COMP, default_compressor);
+	up_write(&zram->bio_meta_lock);
 	up_write(&zram->init_lock);
 	mutex_unlock(&zram->sddc_lifecycle_lock);
 }
@@ -5621,6 +5718,7 @@ static ssize_t disksize_store(struct device *dev,
 
 	mutex_lock(&zram->sddc_lifecycle_lock);
 	down_write(&zram->init_lock);
+	down_write(&zram->bio_meta_lock);
 	if (init_done(zram)) {
 		pr_info("Cannot change disksize for initialized device\n");
 		err = -EBUSY;
@@ -5705,6 +5803,7 @@ static ssize_t disksize_store(struct device *dev,
 		goto out_free_comps;
 	zram->disksize = disksize;
 	set_capacity_and_notify(zram->disk, zram->disksize >> SECTOR_SHIFT);
+	up_write(&zram->bio_meta_lock);
 	up_write(&zram->init_lock);
 	mutex_unlock(&zram->sddc_lifecycle_lock);
 
@@ -5717,6 +5816,7 @@ out_free_meta:
 #endif
 	zram_meta_free(zram, disksize);
 out_unlock:
+	up_write(&zram->bio_meta_lock);
 	up_write(&zram->init_lock);
 	mutex_unlock(&zram->sddc_lifecycle_lock);
 	return err;
@@ -6026,7 +6126,14 @@ static int zram_add(void)
 	device_id = ret;
 
 	init_rwsem(&zram->init_lock);
+	init_rwsem(&zram->bio_meta_lock);
 	mutex_init(&zram->sddc_lifecycle_lock);
+	{
+		int i;
+
+		for (i = 0; i < ZRAM_PARTIAL_WRITE_LOCKS; i++)
+			mutex_init(&zram->partial_write_locks[i]);
+	}
 	spin_lock_init(&zram->sddc_lock);
 	spin_lock_init(&zram->ref_lock);
 	spin_lock_init(&zram->memcg_stats_lock);

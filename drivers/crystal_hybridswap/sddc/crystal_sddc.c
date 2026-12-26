@@ -3355,8 +3355,13 @@ int crystal_sddc_read_page_locked(struct zram *zram, struct page *page,
 	}
 	sddc = crystal_sddc_manager_get(zram);
 	if (!sddc) {
+		/*
+		 * Manager is absent or stopping: retrying cannot make this
+		 * slot readable again and previously caused an infinite
+		 * busy retry loop in zram_read_page() during teardown.
+		 */
 		crystal_sddc_slot_unlock(zram, index);
-		return -EAGAIN;
+		return -EIO;
 	}
 
 	dst = kmap_local_page(page);
