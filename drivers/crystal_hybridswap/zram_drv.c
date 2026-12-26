@@ -5025,21 +5025,12 @@ release_init_lock:
 static int zram_bvec_write_partial(struct zram *zram, struct bio_vec *bvec,
 				   u32 index, int offset)
 {
-	struct mutex *rwlock =
-		&zram->partial_write_locks[index & (ZRAM_PARTIAL_WRITE_LOCKS - 1)];
 	struct page *page = alloc_page(GFP_NOIO);
 	u64 memcg_id;
 	int ret;
 
 	if (!page)
 		return -ENOMEM;
-
-	/*
-	 * Serialize the read-modify-write cycle against other partial writes
-	 * and full-page writes to the same stripe. Slot locks are taken only
-	 * inside read/write helpers, after this mutex.
-	 */
-	mutex_lock(rwlock);
 
 	memcg_id = zram_page_memcg_id(bvec->bv_page);
 	if (!memcg_id) {
@@ -5064,25 +5055,21 @@ static int zram_bvec_write_partial(struct zram *zram, struct bio_vec *bvec,
 		memcpy_from_bvec(page_address(page) + offset, bvec);
 		ret = zram_write_page_with_memcg(zram, page, index, memcg_id);
 	}
-	mutex_unlock(rwlock);
 	__free_page(page);
 	return ret;
 }
 
+/*
+ * Caller (zram_bio_write) holds the stripe mutex for this page index across
+ * all bvec fragments belonging to that index, so a multi-bvec bio cannot be
+ * torn apart by another bio's partial RMW in the middle of the page.
+ */
 static int zram_bvec_write(struct zram *zram, struct bio_vec *bvec,
 			   u32 index, int offset)
 {
-	struct mutex *rwlock =
-		&zram->partial_write_locks[index & (ZRAM_PARTIAL_WRITE_LOCKS - 1)];
-	int ret;
-
 	if (is_partial_io(bvec, offset))
 		return zram_bvec_write_partial(zram, bvec, index, offset);
-
-	mutex_lock(rwlock);
-	ret = zram_write_page(zram, bvec->bv_page, index);
-	mutex_unlock(rwlock);
-	return ret;
+	return zram_write_page(zram, bvec->bv_page, index);
 }
 
 #ifdef CONFIG_CRYSTAL_HYBRIDSWAP_ZRAM_MULTI_COMP
@@ -5494,6 +5481,7 @@ static void zram_bio_write(struct zram *zram, struct bio *bio)
 	struct bvec_iter iter = bio->bi_iter;
 	u32 index = iter.bi_sector >> SECTORS_PER_PAGE_SHIFT;
 	u32 offset = (iter.bi_sector & (SECTORS_PER_PAGE - 1)) << SECTOR_SHIFT;
+	u32 locked_index = U32_MAX;
 	u32 max_pages;
 	int ret;
 
@@ -5514,12 +5502,22 @@ static void zram_bio_write(struct zram *zram, struct bio *bio)
 	max_pages = zram->disksize >> PAGE_SHIFT;
 
 	do {
+		struct bio_vec bv;
+
 		if (index >= max_pages) {
 			atomic64_inc(&zram->stats.failed_writes);
 			bio->bi_status = BLK_STS_IOERR;
 			break;
 		}
-		struct bio_vec bv = bio_iter_iovec(bio, iter);
+		if (locked_index != index) {
+			if (locked_index != U32_MAX)
+				mutex_unlock(&zram->partial_write_locks[
+					locked_index & (ZRAM_PARTIAL_WRITE_LOCKS - 1)]);
+			mutex_lock(&zram->partial_write_locks[
+				index & (ZRAM_PARTIAL_WRITE_LOCKS - 1)]);
+			locked_index = index;
+		}
+		bv = bio_iter_iovec(bio, iter);
 
 		bv.bv_len = min_t(u32, bv.bv_len, PAGE_SIZE - offset);
 
@@ -5547,6 +5545,9 @@ static void zram_bio_write(struct zram *zram, struct bio *bio)
 		}
 	} while (iter.bi_size);
 
+	if (locked_index != U32_MAX)
+		mutex_unlock(&zram->partial_write_locks[
+			locked_index & (ZRAM_PARTIAL_WRITE_LOCKS - 1)]);
 	up_read(&zram->bio_meta_lock);
 	bio_end_io_acct(bio, start_time);
 	bio_endio(bio);
