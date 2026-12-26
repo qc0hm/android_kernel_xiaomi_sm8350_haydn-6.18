@@ -8345,6 +8345,38 @@ int msm_pcie_register_event(struct msm_pcie_register_event *reg)
 	if (pcie_dev->drv_supported)
 		schedule_work(&pcie_drv.drv_connect);
 
+	/*
+	 * drv_connect_worker sets ep_connected=true and notifies listeners at
+	 * the moment ADSP pcie_drv links up. On haydn the RC/CNSS endpoint may
+	 * register its event handler later (after firmware/QMI init), so that
+	 * worker sees ep_connected==true and skips it, leaving drv_connected
+	 * at 0 forever and rejecting every deep suspend with -EAGAIN.
+	 * Deliver DRV_CONNECT directly to this newly registered subscriber.
+	 */
+	if (reg->callback && (reg->events & MSM_PCIE_EVENT_DRV_CONNECT) &&
+	    pcie_dev->drv_supported && pcie_dev->drv_info) {
+		struct msm_pcie_drv_info *drv_info = pcie_dev->drv_info;
+		bool send_connect = false;
+
+		mutex_lock(&pcie_dev->drv_pc_lock);
+		if (drv_info->ep_connected && pcie_drv.rpdev)
+			send_connect = true;
+		mutex_unlock(&pcie_dev->drv_pc_lock);
+
+		if (send_connect) {
+			struct msm_pcie_notify client_notify = {
+				.event = MSM_PCIE_EVENT_DRV_CONNECT,
+				.user = reg->user,
+				.data = reg->notify.data,
+				.options = reg->notify.options,
+			};
+
+			pr_info("PCIe: RC%d: DRV: delivering DRV_CONNECT to late registered client\n",
+				pcie_dev->rc_idx);
+			reg->callback(&client_notify);
+		}
+	}
+
 	return ret;
 }
 EXPORT_SYMBOL(msm_pcie_register_event);
