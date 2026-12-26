@@ -6047,6 +6047,12 @@ static int msm_pcie_setup_drv(struct msm_pcie_dev_t *pcie_dev,
 	drv_info->timeout_ms = IPC_TIMEOUT_MS;
 	pcie_dev->drv_info = drv_info;
 
+	/* ADSP pcie_drv rpmsg may arrive before a late-probing RC finishes
+	 * setup; ensure the connect worker retries handshake for this RC.
+	 */
+	if (pcie_drv.rpdev)
+		schedule_work(&pcie_drv.drv_connect);
+
 	return 0;
 }
 

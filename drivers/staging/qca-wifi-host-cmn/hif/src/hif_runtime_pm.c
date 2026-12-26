@@ -338,8 +338,6 @@ static void hif_runtime_pm_debugfs_remove(struct hif_softc *scn)
  */
 static void hif_runtime_init(struct device *dev, int delay)
 {
-	/* Haydn: keep WLAN PCIe runtime PM idle window at 5000 ms. */
-	delay = 5000;
 	pm_runtime_set_autosuspend_delay(dev, delay);
 	pm_runtime_use_autosuspend(dev);
 	pm_runtime_allow(dev);

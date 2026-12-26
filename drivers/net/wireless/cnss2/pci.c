@@ -3107,6 +3107,7 @@ static bool cnss_pci_is_drv_supported(struct cnss_pci_data *pci_priv)
 	struct pci_dev *root_port = pcie_find_root_port(pci_priv->pci_dev);
 	struct cnss_plat_data *plat_priv = pci_priv->plat_priv;
 	struct device_node *root_of_node;
+	struct device_node *np;
 	bool drv_supported = false;
 
 	if (!root_port) {
@@ -3117,9 +3118,20 @@ static bool cnss_pci_is_drv_supported(struct cnss_pci_data *pci_priv)
 
 	root_of_node = root_port->dev.of_node;
 
-	if (root_of_node->parent)
-		drv_supported = of_property_read_bool(root_of_node->parent,
-						      "qcom,drv-supported");
+	/*
+	 * On pci-msm the root port's of_node can point directly at the host
+	 * bridge node (qcom,pcie@1c00000) carrying "qcom,drv-supported", or a
+	 * child port node whose parent is the host bridge. Walk ancestors so
+	 * we match both layouts instead of missing DRV_CONNECT subscription.
+	 */
+	for (np = root_of_node; np; np = np->parent) {
+		if (of_property_read_bool(np, "qcom,drv-supported")) {
+			drv_supported = true;
+			break;
+		}
+		if (np->parent == np)
+			break;
+	}
 
 	cnss_pr_dbg("PCIe DRV is %s\n",
 		    drv_supported ? "supported" : "not supported");
