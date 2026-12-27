@@ -2,9 +2,9 @@
 /*
  * Raw-netlink router for Android vendor freezers.
  *
- * Protocol 29 is shared by OPlus HANS and legacy Xiaomi MILLET.  Some
- * Xiaomi ROMs select protocol 31.  The first valid handshake selects both
- * a backend and its transport; replies must use that same kernel socket.
+ * Protocol 29 is shared by OPlus HANS and legacy Xiaomi MILLET.  Xiaomi
+ * HyperOS ROMs select protocol 30 or 31.  The first valid handshake selects
+ * both a backend and its transport; replies must use that same kernel socket.
  */
 
 #define pr_fmt(fmt) "vendor_freezer: " fmt
@@ -27,6 +27,7 @@
 
 #define NETLINK_VENDOR_FREEZER	29
 #define NETLINK_VENDOR_MILLET	31
+#define NETLINK_VENDOR_MILLET_ALT	30
 #define VENDOR_FREEZER_ROUTE_SHIFT	8
 #define VENDOR_FREEZER_BACKEND_MASK	0xff
 
@@ -38,6 +39,7 @@ static const struct vendor_freezer_backend_ops
 static struct sock **vendor_freezer_sock_refs[VENDOR_FREEZER_BACKEND_MAX];
 static struct sock *vendor_freezer_sock;
 static struct sock *vendor_millet_sock;
+static struct sock *vendor_millet_alt_sock;
 static struct kobject *vendor_freezer_kobj;
 /* Zero means no handshake; otherwise protocol << 8 | backend. */
 static atomic_t vendor_freezer_route = ATOMIC_INIT(0);
@@ -117,7 +119,8 @@ static void vendor_freezer_receive(struct sk_buff *skb, unsigned int protocol)
 	if (!route) {
 		for (id = VENDOR_FREEZER_HANS;
 		     id < VENDOR_FREEZER_BACKEND_MAX; id++) {
-			if (protocol == NETLINK_VENDOR_MILLET &&
+			if ((protocol == NETLINK_VENDOR_MILLET ||
+			     protocol == NETLINK_VENDOR_MILLET_ALT) &&
 			    id != VENDOR_FREEZER_MILLET)
 				continue;
 			if (vendor_freezer_forced != VENDOR_FREEZER_AUTO &&
@@ -129,8 +132,12 @@ static void vendor_freezer_receive(struct sk_buff *skb, unsigned int protocol)
 
 			spin_lock_irqsave(&vendor_freezer_route_lock, flags);
 			route = atomic_read(&vendor_freezer_route);
-			sock = protocol == NETLINK_VENDOR_MILLET ?
-				vendor_millet_sock : vendor_freezer_sock;
+			if (protocol == NETLINK_VENDOR_MILLET)
+				sock = vendor_millet_sock;
+			else if (protocol == NETLINK_VENDOR_MILLET_ALT)
+				sock = vendor_millet_alt_sock;
+			else
+				sock = vendor_freezer_sock;
 			if (!route && sock && vendor_freezer_sock_refs[id] &&
 			    vendor_freezer_ops[id] == ops) {
 				WRITE_ONCE(*vendor_freezer_sock_refs[id], sock);
@@ -175,6 +182,11 @@ static void vendor_freezer_receive_31(struct sk_buff *skb)
 	vendor_freezer_receive(skb, NETLINK_VENDOR_MILLET);
 }
 
+static void vendor_freezer_receive_30(struct sk_buff *skb)
+{
+	vendor_freezer_receive(skb, NETLINK_VENDOR_MILLET_ALT);
+}
+
 bool vendor_freezer_backend_active(enum vendor_freezer_backend backend)
 {
 	if (backend <= VENDOR_FREEZER_AUTO ||
@@ -197,7 +209,10 @@ int vendor_freezer_register_backend(
 	struct netlink_kernel_cfg cfg_31 = {
 		.input = vendor_freezer_receive_31,
 	};
-	struct sock *new_29 = NULL, *new_31 = NULL;
+	struct netlink_kernel_cfg cfg_30 = {
+		.input = vendor_freezer_receive_30,
+	};
+	struct sock *new_29 = NULL, *new_31 = NULL, *new_30 = NULL;
 	unsigned long flags;
 	int ret = 0;
 
@@ -235,12 +250,28 @@ int vendor_freezer_register_backend(
 			goto out;
 		}
 	}
+	if (ops->backend == VENDOR_FREEZER_MILLET && !vendor_millet_alt_sock) {
+		new_30 = netlink_kernel_create(&init_net,
+				NETLINK_VENDOR_MILLET_ALT, &cfg_30);
+		if (!new_30) {
+			pr_err("cannot register raw-netlink protocol %d\n",
+			       NETLINK_VENDOR_MILLET_ALT);
+			if (new_31)
+				netlink_kernel_release(new_31);
+			if (new_29)
+				netlink_kernel_release(new_29);
+			ret = -ENOMEM;
+			goto out;
+		}
+	}
 
 	spin_lock_irqsave(&vendor_freezer_route_lock, flags);
 	if (new_29)
 		vendor_freezer_sock = new_29;
 	if (new_31)
 		vendor_millet_sock = new_31;
+	if (new_30)
+		vendor_millet_alt_sock = new_30;
 	WRITE_ONCE(*sock, ops->backend == VENDOR_FREEZER_MILLET ?
 		   vendor_millet_sock : vendor_freezer_sock);
 	vendor_freezer_sock_refs[ops->backend] = sock;
@@ -263,6 +294,9 @@ int vendor_freezer_register_backend(
 	if (new_31)
 		pr_info("raw-netlink protocol %d registered\n",
 			NETLINK_VENDOR_MILLET);
+	if (new_30)
+		pr_info("raw-netlink protocol %d registered\n",
+			NETLINK_VENDOR_MILLET_ALT);
  out:
 	mutex_unlock(&vendor_freezer_lock);
 	return ret;
@@ -271,7 +305,7 @@ EXPORT_SYMBOL_GPL(vendor_freezer_register_backend);
 
 void vendor_freezer_unregister_backend(enum vendor_freezer_backend backend)
 {
-	struct sock *old_29 = NULL, *old_31 = NULL;
+	struct sock *old_29 = NULL, *old_31 = NULL, *old_30 = NULL;
 	struct sock **sock_ref;
 	unsigned long flags;
 	int id;
@@ -296,6 +330,8 @@ void vendor_freezer_unregister_backend(enum vendor_freezer_backend backend)
 	if (backend == VENDOR_FREEZER_MILLET) {
 		old_31 = vendor_millet_sock;
 		vendor_millet_sock = NULL;
+		old_30 = vendor_millet_alt_sock;
+		vendor_millet_alt_sock = NULL;
 	}
 	for (id = VENDOR_FREEZER_HANS;
 	     id < VENDOR_FREEZER_BACKEND_MAX; id++)
@@ -312,6 +348,8 @@ void vendor_freezer_unregister_backend(enum vendor_freezer_backend backend)
 		WRITE_ONCE(*sock_ref, NULL);
 	if (old_31)
 		netlink_kernel_release(old_31);
+	if (old_30)
+		netlink_kernel_release(old_30);
 	if (old_29)
 		netlink_kernel_release(old_29);
 	if (!any && vendor_freezer_kobj) {
