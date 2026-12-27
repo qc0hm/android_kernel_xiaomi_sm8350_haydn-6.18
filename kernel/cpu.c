@@ -1972,6 +1972,7 @@ void __weak arch_thaw_secondary_cpus_end(void)
 void thaw_secondary_cpus(void)
 {
 	int cpu, error;
+	int retry = 0;
 
 	/* Allow everyone to use the CPU hotplug again */
 	cpu_maps_update_begin();
@@ -1981,6 +1982,7 @@ void thaw_secondary_cpus(void)
 
 	pr_info("Enabling non-boot CPUs ...\n");
 
+retry:
 	arch_thaw_secondary_cpus_begin();
 
 	for_each_cpu(cpu, frozen_cpus) {
@@ -1992,6 +1994,11 @@ void thaw_secondary_cpus(void)
 			continue;
 		}
 		pr_warn("Error taking CPU%d up: %d\n", cpu, error);
+		if (error == -ETIMEDOUT && retry++ < 3) {
+			pr_warn("CPU%d bringup timed out, restarting from CPU0 (retry %d)\n",
+				cpu, retry);
+			goto retry;
+		}
 	}
 
 	arch_thaw_secondary_cpus_end();
