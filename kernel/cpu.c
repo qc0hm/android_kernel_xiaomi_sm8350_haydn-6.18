@@ -795,8 +795,17 @@ static int bringup_wait_for_ap_online(unsigned int cpu)
 {
 	struct cpuhp_cpu_state *st = per_cpu_ptr(&cpuhp_state, cpu);
 
-	/* Wait for the CPU to reach CPUHP_AP_ONLINE_IDLE */
-	wait_for_ap_thread(st, true);
+	/*
+	 * Wait for the CPU to reach CPUHP_AP_ONLINE_IDLE.  Use a bounded wait:
+	 * if the AP gets stuck before cpuhp_online_idle() (e.g. after
+	 * local_daif_restore() in secondary_start_kernel()), an unbounded
+	 * wait_for_completion() hangs the control CPU and the whole system
+	 * until a watchdog reset.  Time out and report the error instead.
+	 */
+	if (!wait_for_completion_timeout(&st->done_up, 10 * HZ)) {
+		pr_err("CPU%u failed to report online state\n", cpu);
+		return -ETIMEDOUT;
+	}
 	if (WARN_ON_ONCE((!cpu_online(cpu))))
 		return -ECANCELED;
 
