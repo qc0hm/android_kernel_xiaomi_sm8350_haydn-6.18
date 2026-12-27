@@ -568,7 +568,7 @@ static int msm_minidump_add_header(void)
 	return 0;
 }
 
-static int __init msm_minidump_init(void)
+static int msm_minidump_init(void)
 {
 	unsigned int i;
 	size_t size;
