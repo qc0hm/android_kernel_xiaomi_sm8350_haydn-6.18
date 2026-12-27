@@ -752,11 +752,8 @@ SYSCALL_DEFINE4(reboot, int, magic1, int, magic2, unsigned int, cmd,
 	int ret = 0;
 
 #ifdef CONFIG_KSU_SUSFS
-	if (magic1 == 0xDEADBEEF && magic2 == 0xFAFAFAFA) {
-		ret = susfs_handle_sys_reboot(magic1, magic2, cmd, &arg);
-		if (ret)
-			return ret;
-	}
+	if (magic1 == 0xDEADBEEF && magic2 == 0xFAFAFAFA)
+		return susfs_handle_sys_reboot(magic1, magic2, cmd, &arg);
 #endif
 
 	/* We only trust the superuser with rebooting the system. */

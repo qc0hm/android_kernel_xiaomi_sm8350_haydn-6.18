@@ -2781,6 +2781,11 @@ void susfs_init(void) {
 			proc_create_single("sus_paths", 0444, susfs_dir, susfs_proc_sus_paths_show);
 #endif
 		}
+		/* Compatibility marker: external SUSFS LKM loaders (e.g.
+		 * susfs_guard_lkm / susfs_allinone) skip loading their module
+		 * when /proc/susfs_path already exists, preventing two SUSFS
+		 * implementations from hooking the same VFS paths. */
+		proc_create_single("susfs_path", 0444, NULL, susfs_proc_version_show);
 	}
 #endif
 	pr_info("susfs: initialized! version: %s\n", SUSFS_VERSION);

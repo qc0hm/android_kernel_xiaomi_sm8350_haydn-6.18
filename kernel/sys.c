@@ -739,9 +739,6 @@ long __sys_setresuid(uid_t ruid, uid_t euid, uid_t suid)
 	kuid_t kruid, keuid, ksuid;
 	bool ruid_new, euid_new, suid_new;
 
-#ifdef CONFIG_KSU_SUSFS
-	susfs_handle_setresuid(ruid, euid, suid);
-#endif
 	kruid = make_kuid(ns, ruid);
 	keuid = make_kuid(ns, euid);
 	ksuid = make_kuid(ns, suid);
@@ -803,7 +800,12 @@ long __sys_setresuid(uid_t ruid, uid_t euid, uid_t suid)
 	trace_android_vh_security_audit_log_setid(2, old->uid.val, new->uid.val);
 
 	flag_nproc_exceeded(new);
-	return commit_creds(new);
+	retval = commit_creds(new);
+#ifdef CONFIG_KSU_SUSFS
+	if (!retval)
+		susfs_handle_setresuid(ruid, euid, suid);
+#endif
+	return retval;
 
 error:
 	abort_creds(new);

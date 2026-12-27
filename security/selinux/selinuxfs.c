@@ -36,6 +36,10 @@
 /* selinuxfs pseudo filesystem for exporting the security policy API.
    Based on the proc code and the fs/nfsd/nfsctl.c code. */
 
+#ifdef CONFIG_KSU_SUSFS
+extern void susfs_ksu_refresh_sids(void);
+#endif
+
 #include "flask.h"
 #include "avc.h"
 #include "avc_ss.h"
@@ -579,6 +583,10 @@ static ssize_t sel_write_load(struct file *file, const char __user *buf,
 
 out_unlock:
 	mutex_unlock(&selinux_state.policy_mutex);
+#ifdef CONFIG_KSU_SUSFS
+	if (length > 0)
+		susfs_ksu_refresh_sids();
+#endif
 out:
 	vfree(data);
 	return length;
