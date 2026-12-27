@@ -2411,6 +2411,9 @@ void susfs_get_enabled_features(void __user **user_info) {
 	info->err = copy_config_to_buf("CONFIG_KSU_SUSFS_SUS_MOUNT\n", buf_ptr, &copied_size, SUSFS_ENABLED_FEATURES_SIZE);
 	if (info->err) goto out_copy_to_user;
 	buf_ptr = info->enabled_features + copied_size;
+	info->err = copy_config_to_buf("CONFIG_KSU_SUSFS_HIDE_SUS_MNTS\n", buf_ptr, &copied_size, SUSFS_ENABLED_FEATURES_SIZE);
+	if (info->err) goto out_copy_to_user;
+	buf_ptr = info->enabled_features + copied_size;
 #endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
 #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
 	info->err = copy_config_to_buf("CONFIG_KSU_SUSFS_SUS_KSTAT\n", buf_ptr, &copied_size, SUSFS_ENABLED_FEATURES_SIZE);
@@ -2452,6 +2455,9 @@ void susfs_get_enabled_features(void __user **user_info) {
 	if (info->err) goto out_copy_to_user;
 	buf_ptr = info->enabled_features + copied_size;
 #endif // #ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
+	info->err = copy_config_to_buf("CONFIG_KSU_SUSFS_AVC_LOG_SPOOFING\n", buf_ptr, &copied_size, SUSFS_ENABLED_FEATURES_SIZE);
+	if (info->err) goto out_copy_to_user;
+	buf_ptr = info->enabled_features + copied_size;
 
 	info->err = 0;
 out_copy_to_user:
@@ -2725,6 +2731,7 @@ static int susfs_proc_features_show(struct seq_file *m, void *v)
 #endif
 #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
 	seq_puts(m, "CONFIG_KSU_SUSFS_SUS_MOUNT\n");
+	seq_puts(m, "CONFIG_KSU_SUSFS_HIDE_SUS_MNTS\n");
 #endif
 #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
 	seq_puts(m, "CONFIG_KSU_SUSFS_SUS_KSTAT\n");
@@ -2747,6 +2754,7 @@ static int susfs_proc_features_show(struct seq_file *m, void *v)
 #ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
 	seq_puts(m, "CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER\n");
 #endif
+	seq_puts(m, "CONFIG_KSU_SUSFS_AVC_LOG_SPOOFING\n");
 	return 0;
 }
 
@@ -2759,6 +2767,28 @@ static int susfs_proc_sus_paths_show(struct seq_file *m, void *v)
 	mutex_lock(&susfs_mutex_lock_sus_path);
 	list_for_each_entry(cursor, &LH_SUS_PATH_LOOP, list) {
 		seq_printf(m, "%d %s\n", ++n, cursor->target_pathname);
+	}
+	mutex_unlock(&susfs_mutex_lock_sus_path);
+	return 0;
+}
+
+/*
+ * /proc/susfs_path: LKM-compatible rule view.  External SUSFS managers
+ * (e.g. LKM SUSFS manager) verify add_sus_path by grepping
+ * "path=<path> " in this node, so render the built-in table in the same
+ * format.  ino=0 tells the manager not to apply stale-inode checks.
+ */
+static int susfs_proc_sus_path_node_show(struct seq_file *m, void *v)
+{
+	struct st_susfs_sus_path_list *cursor;
+	const char *name;
+
+	mutex_lock(&susfs_mutex_lock_sus_path);
+	list_for_each_entry(cursor, &LH_SUS_PATH_LOOP, list) {
+		name = strrchr(cursor->target_pathname, '/');
+		name = name ? name + 1 : cursor->target_pathname;
+		seq_printf(m, "path=%s dev=0 ino=0 name=%s\n",
+			   cursor->target_pathname, name);
 	}
 	mutex_unlock(&susfs_mutex_lock_sus_path);
 	return 0;
@@ -2784,8 +2814,13 @@ void susfs_init(void) {
 		/* Compatibility marker: external SUSFS LKM loaders (e.g.
 		 * susfs_guard_lkm / susfs_allinone) skip loading their module
 		 * when /proc/susfs_path already exists, preventing two SUSFS
-		 * implementations from hooking the same VFS paths. */
+		 * implementations from hooking the same VFS paths.  Render the
+		 * built-in rule table in the LKM-compatible format. */
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+		proc_create_single("susfs_path", 0444, NULL, susfs_proc_sus_path_node_show);
+#else
 		proc_create_single("susfs_path", 0444, NULL, susfs_proc_version_show);
+#endif
 	}
 #endif
 	pr_info("susfs: initialized! version: %s\n", SUSFS_VERSION);
