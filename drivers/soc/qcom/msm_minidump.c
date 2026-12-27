@@ -34,6 +34,7 @@ static inline char *md_elf_str_table(struct elfhdr *hdr)
 #include <linux/errno.h>
 #include <linux/string.h>
 #include <linux/slab.h>
+#include <linux/delay.h>
 #include <linux/soc/qcom/smem.h>
 #include <soc/qcom/minidump.h>
 #include "minidump_private.h"
@@ -628,4 +629,23 @@ static int __init msm_minidump_init(void)
 	smp_store_release(&md_init_done, true);
 	return 0;
 }
-subsys_initcall(msm_minidump_init)
+/*
+ * SMEM is a platform driver and its probe may be deferred past
+ * subsys_initcall time (observed on the haydn 6.18 port: qcom_smem_get()
+ * fails at 0.34s and minidump stays disabled for the whole boot).  Retry
+ * from a late initcall until SMEM is available.
+ */
+static int __init msm_minidump_init_retry(void)
+{
+	int i, ret;
+
+	for (i = 0; i < 200; i++) {
+		ret = msm_minidump_init();
+		if (!ret)
+			return 0;
+		msleep(20);
+	}
+
+	return ret;
+}
+late_initcall(msm_minidump_init_retry);
