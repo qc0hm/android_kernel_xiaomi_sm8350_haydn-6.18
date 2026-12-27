@@ -35,6 +35,7 @@ static inline char *md_elf_str_table(struct elfhdr *hdr)
 #include <linux/string.h>
 #include <linux/slab.h>
 #include <linux/delay.h>
+#include <linux/qcom_scm.h>
 #include <linux/soc/qcom/smem.h>
 #include <soc/qcom/minidump.h>
 #include "minidump_private.h"
@@ -580,7 +581,7 @@ static int __init msm_minidump_init(void)
 	md_global_toc = qcom_smem_get(QCOM_SMEM_HOST_ANY, SBL_MINIDUMP_SMEM_ID,
 				      &size);
 	if (IS_ERR_OR_NULL(md_global_toc)) {
-		pr_err("SMEM is not initialized.\n");
+		pr_info_ratelimited("SMEM is not initialized.\n");
 		return -ENODEV;
 	}
 
@@ -627,25 +628,47 @@ static int __init msm_minidump_init(void)
 
 	/* All updates above should be visible, before init completes */
 	smp_store_release(&md_init_done, true);
+
+	/*
+	 * qcom_dload_mode applied the SCM download mode before minidump
+	 * was ready and silently dropped the minidump bit.  Re-apply it now
+	 * that minidump can be collected.
+	 */
+	if (IS_ENABLED(CONFIG_POWER_RESET_QCOM_DOWNLOAD_MODE))
+		qcom_scm_set_download_mode(QCOM_DOWNLOAD_FULLDUMP |
+					   QCOM_DOWNLOAD_MINIDUMP, 0);
 	return 0;
 }
 /*
- * SMEM is a platform driver and its probe may be deferred past
+ * SMEM is a platform driver and its probe can be deferred past
  * subsys_initcall time (observed on the haydn 6.18 port: qcom_smem_get()
- * fails at 0.34s and minidump stays disabled for the whole boot).  Retry
- * from a late initcall until SMEM is available.
+ * fails at 0.34-4.5s and minidump stays disabled for the whole boot).
+ * Retry from a late initcall, then asynchronously every 100ms until SMEM
+ * shows up.
  */
-static int __init msm_minidump_init_retry(void)
-{
-	int i, ret;
+static void minidump_init_work_fn(struct work_struct *work);
+static DECLARE_DELAYED_WORK(minidump_init_work, minidump_init_work_fn);
+static unsigned int minidump_init_retries;
 
-	for (i = 0; i < 200; i++) {
-		ret = msm_minidump_init();
-		if (!ret)
-			return 0;
-		msleep(20);
+static void minidump_init_work_fn(struct work_struct *work)
+{
+	if (!msm_minidump_init()) {
+		pr_info("minidump: enabled after %u retries\n",
+			minidump_init_retries);
+		return;
 	}
 
-	return ret;
+	if (++minidump_init_retries < 6000)
+		schedule_delayed_work(&minidump_init_work,
+				      msecs_to_jiffies(100));
+}
+
+static int __init msm_minidump_init_retry(void)
+{
+	if (!msm_minidump_init())
+		return 0;
+
+	schedule_delayed_work(&minidump_init_work, msecs_to_jiffies(100));
+	return 0;
 }
 late_initcall(msm_minidump_init_retry);
