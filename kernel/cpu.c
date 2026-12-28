@@ -10,6 +10,7 @@
 #include <linux/notifier.h>
 #include <linux/sched/signal.h>
 #include <linux/sched/hotplug.h>
+#include <linux/sched/debug.h>
 #include <linux/sched/isolation.h>
 #include <linux/sched/task.h>
 #include <linux/sched/smt.h>
@@ -273,13 +274,18 @@ static inline void wait_for_ap_thread(struct cpuhp_cpu_state *st, bool bringup)
 	struct completion *done = bringup ? &st->done_up : &st->done_down;
 
 	/*
-	 * Bounded wait: if the AP hotplug thread never runs (e.g. stuck in an
-	 * online callback such as lpm_online_cpu), the control CPU would hang
-	 * forever until the watchdog resets the system.  Time out and report.
+	 * Never return on timeout here: callers (takedown_cpu, _cpu_down,
+	 * __cpuhp_kick_ap) treat return as completion and BUG_ON() or proceed
+	 * with success otherwise.  Keep waiting, but dump the AP cpuhp thread
+	 * state and stack every 5s so the stall is recorded in ramoops/minidump.
 	 */
-	if (!wait_for_completion_timeout(done, 5 * HZ))
-		pr_err("CPU hotplug timed out waiting for AP thread (%s, state %d)\n",
-		       bringup ? "bringup" : "teardown", st->state);
+	while (!wait_for_completion_timeout(done, 5 * HZ)) {
+		pr_emerg("cpuhp AP thread stalled (%s): cpu=%d state=%d target=%d bringup=%d should_run=%d flags=0x%x\n",
+			 bringup ? "up" : "down", task_cpu(st->thread),
+			 st->state, st->target, st->bringup, st->should_run,
+			 st->thread->flags);
+		sched_show_task(st->thread);
+	}
 }
 
 static inline void complete_ap_thread(struct cpuhp_cpu_state *st, bool bringup)
