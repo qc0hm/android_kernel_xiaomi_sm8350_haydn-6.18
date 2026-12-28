@@ -1087,7 +1087,12 @@ static void ipi_setup(int cpu)
 				prepare_percpu_nmi(ipi_irq_base + i);
 				enable_percpu_nmi(ipi_irq_base + i, 0);
 			} else {
-				enable_percpu_irq(ipi_irq_base + i, 0);
+				/*
+				 * SGIs are enabled by the GICv3 CPU init path
+				 * (gic_v3_cpu_init) on every CPU bring-up, matching
+				 * the pre-6.18 behaviour.  Do not toggle them via the
+				 * per-cpu IRQ core here.
+				 */
 			}
 		} else {
 			enable_irq(irq_desc_get_irq(get_ipi_desc(cpu, i)));
@@ -1109,7 +1114,7 @@ static void ipi_teardown(int cpu)
 				disable_percpu_nmi(ipi_irq_base + i);
 				teardown_percpu_nmi(ipi_irq_base + i);
 			} else {
-				disable_percpu_irq(ipi_irq_base + i);
+				/* SGIs stay enabled; see ipi_setup() */
 			}
 		} else {
 			disable_irq_nosync(irq_desc_get_irq(get_ipi_desc(cpu, i)));
