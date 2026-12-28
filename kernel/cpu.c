@@ -879,7 +879,7 @@ static int bringup_cpu(unsigned int cpu)
 	struct task_struct *idle = idle_thread_get(cpu);
 	int ret;
 
-	if (!cpuhp_can_boot_ap(cpu))
+	if (!cpu_online(cpu) && !cpuhp_can_boot_ap(cpu))
 		return -EAGAIN;
 
 	/*
@@ -893,13 +893,22 @@ static int bringup_cpu(unsigned int cpu)
 	 */
 	irq_lock_sparse();
 
-	ret = __cpu_up(cpu, idle);
-	if (ret)
-		goto out_unlock;
+	/*
+	 * If a previous bringup attempt timed out after the AP had already
+	 * marked itself online (set_cpu_online() precedes cpuhp_online_idle()),
+	 * do not boot the AP a second time.  Just wait for done_up and kick
+	 * its hotplug thread to the target state below.
+	 */
+	if (!cpu_online(cpu)) {
+		reinit_completion(&st->done_up);
+		ret = __cpu_up(cpu, idle);
+		if (ret)
+			goto out_unlock;
 
-	ret = cpuhp_bp_sync_alive(cpu);
-	if (ret)
-		goto out_unlock;
+		ret = cpuhp_bp_sync_alive(cpu);
+		if (ret)
+			goto out_unlock;
+	}
 
 	ret = bringup_wait_for_ap_online(cpu);
 	if (ret)
@@ -1050,6 +1059,20 @@ static int cpuhp_up_callbacks(unsigned int cpu, struct cpuhp_cpu_state *st,
 		rollback_from = min(failed_state, target);
 		if (rollback_from > prev_state)
 			rollback_from--;
+
+		/*
+		 * On bringup timeout the AP can still be running and may
+		 * already have set cpu_online() or finish cpuhp_online_idle()
+		 * at any moment.  Running teardown callbacks on the control
+		 * CPU for a live/asynchronously-booting CPU corrupts its per-cpu
+		 * state and hangs or panics.  Only back off st->state to the
+		 * last completed BP state and leave the AP alone; a retry or
+		 * thaw_secondary_cpus() will finish it via bringup_cpu().
+		 */
+		if (ret == -ETIMEDOUT) {
+			st->state = rollback_from;
+			return ret;
+		}
 
 		pr_debug("CPU UP failed (%d) CPU %u state %s (%d)\n",
 			 ret, cpu, cpuhp_get_step(failed_state)->name,
