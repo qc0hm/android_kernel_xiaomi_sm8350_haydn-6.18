@@ -10,7 +10,6 @@
 #include <linux/notifier.h>
 #include <linux/sched/signal.h>
 #include <linux/sched/hotplug.h>
-#include <linux/sched/debug.h>
 #include <linux/sched/isolation.h>
 #include <linux/sched/task.h>
 #include <linux/sched/smt.h>
@@ -75,7 +74,6 @@ struct cpuhp_cpu_state {
 	bool			rollback;
 	bool			single;
 	bool			bringup;
-	atomic_t		bp_timed_out;
 	struct hlist_node	*node;
 	struct hlist_node	*last;
 	enum cpuhp_state	cb_state;
@@ -177,7 +175,7 @@ static int cpuhp_invoke_callback(unsigned int cpu, enum cpuhp_state state,
 	struct cpuhp_step *step = cpuhp_get_step(state);
 	int (*cbm)(unsigned int cpu, struct hlist_node *node);
 	int (*cb)(unsigned int cpu);
-	int ret, cnt, rollback_ret;
+	int ret, cnt;
 
 	if (st->fail == state) {
 		st->fail = CPUHP_INVALID;
@@ -241,12 +239,12 @@ err:
 			break;
 
 		trace_cpuhp_multi_enter(cpu, st->target, state, cbm, node);
-		rollback_ret = cbm(cpu, node);
-		trace_cpuhp_exit(cpu, st->state, state, rollback_ret);
+		ret = cbm(cpu, node);
+		trace_cpuhp_exit(cpu, st->state, state, ret);
 		/*
 		 * Rollback must not fail,
 		 */
-		WARN_ON_ONCE(rollback_ret);
+		WARN_ON_ONCE(ret);
 	}
 	return ret;
 }
@@ -272,20 +270,7 @@ static bool cpuhp_is_ap_state(enum cpuhp_state state)
 static inline void wait_for_ap_thread(struct cpuhp_cpu_state *st, bool bringup)
 {
 	struct completion *done = bringup ? &st->done_up : &st->done_down;
-
-	/*
-	 * Never return on timeout here: callers (takedown_cpu, _cpu_down,
-	 * __cpuhp_kick_ap) treat return as completion and BUG_ON() or proceed
-	 * with success otherwise.  Keep waiting, but dump the AP cpuhp thread
-	 * state and stack every 5s so the stall is recorded in ramoops/minidump.
-	 */
-	while (!wait_for_completion_timeout(done, 5 * HZ)) {
-		pr_emerg("cpuhp AP thread stalled (%s): cpu=%d state=%d target=%d bringup=%d should_run=%d flags=0x%x\n",
-			 bringup ? "up" : "down", task_cpu(st->thread),
-			 st->state, st->target, st->bringup, st->should_run,
-			 st->thread->flags);
-		sched_show_task(st->thread);
-	}
+	wait_for_completion(done);
 }
 
 static inline void complete_ap_thread(struct cpuhp_cpu_state *st, bool bringup)
@@ -810,29 +795,8 @@ static int bringup_wait_for_ap_online(unsigned int cpu)
 {
 	struct cpuhp_cpu_state *st = per_cpu_ptr(&cpuhp_state, cpu);
 
-	/*
-	 * Wait for the CPU to reach CPUHP_AP_ONLINE_IDLE.  Use a bounded wait:
-	 * if the AP gets stuck before cpuhp_online_idle() (e.g. after
-	 * local_daif_restore() in secondary_start_kernel()), an unbounded
-	 * wait_for_completion() hangs the control CPU and the whole system
-	 * until a watchdog reset.  Time out and report the error instead.
-	 */
-	if (!wait_for_completion_timeout(&st->done_up, 5 * HZ)) {
-		int old = atomic_xchg(&st->bp_timed_out, 1);
-
-		/*
-		 * If old != 3, the AP has not finished cpuhp_online_idle() yet
-		 * (or is finishing right now and will see bp_timed_out==1 and
-		 * unpark its own hotplug thread).  Do not unpark from BP.
-		 * If old == 3, the AP already completed done_up and left the
-		 * unpark to us: consume its completion and finish normally.
-		 */
-		if (old != 3) {
-			pr_err("CPU%u failed to report online state\n", cpu);
-			return -ETIMEDOUT;
-		}
-		WARN_ON(!try_wait_for_completion(&st->done_up));
-	}
+	/* Wait for the CPU to reach CPUHP_AP_ONLINE_IDLE */
+	wait_for_ap_thread(st, true);
 	if (WARN_ON_ONCE((!cpu_online(cpu))))
 		return -ECANCELED;
 
@@ -898,8 +862,6 @@ static int bringup_cpu(unsigned int cpu)
 	struct task_struct *idle = idle_thread_get(cpu);
 	int ret;
 
-	if (cpu_online(cpu))
-		return -ETIMEDOUT;
 	if (!cpuhp_can_boot_ap(cpu))
 		return -EAGAIN;
 
@@ -914,23 +876,13 @@ static int bringup_cpu(unsigned int cpu)
 	 */
 	irq_lock_sparse();
 
-	/*
-	 * If a previous bringup attempt timed out after the AP had already
-	 * marked itself online (set_cpu_online() precedes cpuhp_online_idle()),
-	 * do not boot the AP a second time.  Just wait for done_up and kick
-	 * its hotplug thread to the target state below.
-	 */
-	if (!cpu_online(cpu)) {
-		atomic_set(&st->bp_timed_out, 0);
-		reinit_completion(&st->done_up);
-		ret = __cpu_up(cpu, idle);
-		if (ret)
-			goto out_unlock;
+	ret = __cpu_up(cpu, idle);
+	if (ret)
+		goto out_unlock;
 
-		ret = cpuhp_bp_sync_alive(cpu);
-		if (ret)
-			goto out_unlock;
-	}
+	ret = cpuhp_bp_sync_alive(cpu);
+	if (ret)
+		goto out_unlock;
 
 	ret = bringup_wait_for_ap_online(cpu);
 	if (ret)
@@ -1066,55 +1018,18 @@ static int cpuhp_up_callbacks(unsigned int cpu, struct cpuhp_cpu_state *st,
 			      enum cpuhp_state target)
 {
 	enum cpuhp_state prev_state = st->state;
-	enum cpuhp_state rollback_from, failed_state;
 	int ret = 0;
 
 	ret = cpuhp_invoke_callback_range(true, cpu, st, target);
 	if (ret) {
-		/*
-		 * Snapshot the state and rollback start before resetting
-		 * state: an AP that is slow to come online can still finish
-		 * cpuhp_online_idle() and overwrite st->state concurrently
-		 * with this rollback on the control CPU.
-		 */
-		failed_state = st->state;
-		rollback_from = min(failed_state, target);
-		if (rollback_from > prev_state)
-			rollback_from--;
-
-		/*
-		 * On bringup timeout the AP can still be running and may
-		 * already have set cpu_online() or finish cpuhp_online_idle()
-		 * at any moment.  Running teardown callbacks on the control
-		 * CPU for a live/asynchronously-booting CPU corrupts its per-cpu
-		 * state and hangs or panics.  Only back off st->state to the
-		 * last completed BP state and leave the AP alone; a retry or
-		 * thaw_secondary_cpus() will finish it via bringup_cpu().
-		 */
-		if (ret == -ETIMEDOUT)
-			return ret;
-
 		pr_debug("CPU UP failed (%d) CPU %u state %s (%d)\n",
-			 ret, cpu, cpuhp_get_step(failed_state)->name,
-			 failed_state);
+			 ret, cpu, cpuhp_get_step(st->state)->name,
+			 st->state);
 
 		cpuhp_reset_state(cpu, st, prev_state);
-		if (can_rollback_cpu(st)) {
-			enum cpuhp_state state;
-
-			/*
-			 * Roll back only states <= target that BP completed
-			 * startup for, using a local cursor.  Never walk AP
-			 * states (e.g. CPUHP_AP_SMPCFD_DYING) or re-read the
-			 * shared st->state modified by the AP.
-			 */
-			for (state = rollback_from; state > prev_state; state--) {
-				if (cpuhp_step_empty(false, cpuhp_get_step(state)))
-					continue;
-				WARN_ON(cpuhp_invoke_callback(cpu, state, false,
-							      NULL, NULL));
-			}
-		}
+		if (can_rollback_cpu(st))
+			WARN_ON(cpuhp_invoke_callback_range(false, cpu, st,
+							    prev_state));
 	}
 	return ret;
 }
@@ -1706,13 +1621,6 @@ void cpuhp_online_idle(enum cpuhp_state state)
 
 	st->state = CPUHP_AP_ONLINE_IDLE;
 	complete_ap_thread(st, true);
-
-	/*
-	 * If BP gave up waiting for us and timed out, unpark our hotplug thread
-	 * ourselves so subsequent cpuhp kick/rollback operations can use it.
-	 */
-	if (atomic_xchg(&st->bp_timed_out, 3) == 1)
-		kthread_unpark(st->thread);
 }
 
 /* Requires cpu_add_remove_lock to be held */
@@ -2055,7 +1963,6 @@ void __weak arch_thaw_secondary_cpus_end(void)
 void thaw_secondary_cpus(void)
 {
 	int cpu, error;
-	int retry = 0;
 
 	/* Allow everyone to use the CPU hotplug again */
 	cpu_maps_update_begin();
@@ -2065,7 +1972,6 @@ void thaw_secondary_cpus(void)
 
 	pr_info("Enabling non-boot CPUs ...\n");
 
-retry:
 	arch_thaw_secondary_cpus_begin();
 
 	for_each_cpu(cpu, frozen_cpus) {
@@ -2077,11 +1983,6 @@ retry:
 			continue;
 		}
 		pr_warn("Error taking CPU%d up: %d\n", cpu, error);
-		if (error == -ETIMEDOUT && retry++ < 3) {
-			pr_warn("CPU%d bringup timed out, restarting from CPU0 (retry %d)\n",
-				cpu, retry);
-			goto retry;
-		}
 	}
 
 	arch_thaw_secondary_cpus_end();
@@ -2964,17 +2865,21 @@ static const struct attribute_group cpuhp_cpu_attr_group = {
 	.name = "hotplug",
 };
 
-static ssize_t states_show(struct device *dev, struct device_attribute *attr, char *buf)
+static ssize_t states_show(struct device *dev,
+				 struct device_attribute *attr, char *buf)
 {
-	ssize_t res = 0;
+	ssize_t cur, res = 0;
 	int i;
 
 	mutex_lock(&cpuhp_state_mutex);
 	for (i = CPUHP_OFFLINE; i <= CPUHP_ONLINE; i++) {
 		struct cpuhp_step *sp = cpuhp_get_step(i);
 
-		if (sp->name)
-			res += sysfs_emit_at(buf, res, "%3d: %s\n", i, sp->name);
+		if (sp->name) {
+			cur = sprintf(buf, "%3d: %s\n", i, sp->name);
+			buf += cur;
+			res += cur;
+		}
 	}
 	mutex_unlock(&cpuhp_state_mutex);
 	return res;

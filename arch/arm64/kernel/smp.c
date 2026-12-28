@@ -49,7 +49,6 @@
 #include <asm/processor.h>
 #include <asm/smp_plat.h>
 #include <asm/sections.h>
-#include <asm/stacktrace.h>
 #include <asm/tlbflush.h>
 #include <asm/ptrace.h>
 #include <asm/virt.h>
@@ -542,13 +541,23 @@ void arch_unregister_cpu(int cpu)
 {
 	acpi_handle acpi_handle = acpi_get_processor_handle(cpu);
 	struct cpu *c = &per_cpu(cpu_devices, cpu);
-	unsigned long long sta;
 	acpi_status status;
+	unsigned long long sta;
+
+	if (!acpi_handle) {
+		pr_err_once("Removing a CPU without associated ACPI handle\n");
+		return;
+	}
 
 	status = acpi_evaluate_integer(acpi_handle, "_STA", NULL, &sta);
-	if (!ACPI_FAILURE(status) &&
-	    cpu_present(cpu) && !(sta & ACPI_STA_DEVICE_PRESENT))
+	if (ACPI_FAILURE(status))
+		return;
+
+	/* For now do not allow anything that looks like physical CPU HP */
+	if (cpu_present(cpu) && !(sta & ACPI_STA_DEVICE_PRESENT)) {
 		pr_err_once("Changing CPU present bit is not supported\n");
+		return;
+	}
 
 	unregister_cpu(c);
 }
@@ -562,11 +571,6 @@ struct acpi_madt_generic_interrupt *acpi_cpu_get_madt_gicc(int cpu)
 	return &cpu_madt_gicc[cpu];
 }
 EXPORT_SYMBOL_GPL(acpi_cpu_get_madt_gicc);
-
-static bool acpi_cpu_is_present(int cpu)
-{
-	return acpi_cpu_get_madt_gicc(cpu)->flags & ACPI_MADT_ENABLED;
-}
 
 /*
  * acpi_map_gic_cpu_interface - parse processor MADT entry
@@ -672,10 +676,6 @@ static void __init acpi_parse_and_init_cpus(void)
 		early_map_cpu_to_node(i, acpi_numa_get_nid(i));
 }
 #else
-static bool acpi_cpu_is_present(int cpu)
-{
-	return false;
-}
 #define acpi_parse_and_init_cpus(...)	do { } while (0)
 #endif
 
@@ -814,8 +814,7 @@ void __init smp_prepare_cpus(unsigned int max_cpus)
 		if (err)
 			continue;
 
-		if (acpi_disabled || acpi_cpu_is_present(cpu))
-			set_cpu_present(cpu, true);
+		set_cpu_present(cpu, true);
 		numa_store_cpu_info(cpu);
 	}
 }
@@ -1087,12 +1086,7 @@ static void ipi_setup(int cpu)
 				prepare_percpu_nmi(ipi_irq_base + i);
 				enable_percpu_nmi(ipi_irq_base + i, 0);
 			} else {
-				/*
-				 * SGIs are enabled by the GICv3 CPU init path
-				 * (gic_v3_cpu_init) on every CPU bring-up, matching
-				 * the pre-6.18 behaviour.  Do not toggle them via the
-				 * per-cpu IRQ core here.
-				 */
+				enable_percpu_irq(ipi_irq_base + i, 0);
 			}
 		} else {
 			enable_irq(irq_desc_get_irq(get_ipi_desc(cpu, i)));
@@ -1114,10 +1108,10 @@ static void ipi_teardown(int cpu)
 				disable_percpu_nmi(ipi_irq_base + i);
 				teardown_percpu_nmi(ipi_irq_base + i);
 			} else {
-				/* SGIs stay enabled; see ipi_setup() */
+				disable_percpu_irq(ipi_irq_base + i);
 			}
 		} else {
-			disable_irq_nosync(irq_desc_get_irq(get_ipi_desc(cpu, i)));
+			disable_irq(irq_desc_get_irq(get_ipi_desc(cpu, i)));
 		}
 	}
 }
