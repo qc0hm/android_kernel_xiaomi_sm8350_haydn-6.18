@@ -74,6 +74,7 @@ struct cpuhp_cpu_state {
 	bool			rollback;
 	bool			single;
 	bool			bringup;
+	atomic_t		bp_timed_out;
 	struct hlist_node	*node;
 	struct hlist_node	*last;
 	enum cpuhp_state	cb_state;
@@ -811,8 +812,20 @@ static int bringup_wait_for_ap_online(unsigned int cpu)
 	 * until a watchdog reset.  Time out and report the error instead.
 	 */
 	if (!wait_for_completion_timeout(&st->done_up, 5 * HZ)) {
-		pr_err("CPU%u failed to report online state\n", cpu);
-		return -ETIMEDOUT;
+		int old = atomic_xchg(&st->bp_timed_out, 1);
+
+		/*
+		 * If old != 3, the AP has not finished cpuhp_online_idle() yet
+		 * (or is finishing right now and will see bp_timed_out==1 and
+		 * unpark its own hotplug thread).  Do not unpark from BP.
+		 * If old == 3, the AP already completed done_up and left the
+		 * unpark to us: consume its completion and finish normally.
+		 */
+		if (old != 3) {
+			pr_err("CPU%u failed to report online state\n", cpu);
+			return -ETIMEDOUT;
+		}
+		WARN_ON(!try_wait_for_completion(&st->done_up));
 	}
 	if (WARN_ON_ONCE((!cpu_online(cpu))))
 		return -ECANCELED;
@@ -879,7 +892,9 @@ static int bringup_cpu(unsigned int cpu)
 	struct task_struct *idle = idle_thread_get(cpu);
 	int ret;
 
-	if (!cpu_online(cpu) && !cpuhp_can_boot_ap(cpu))
+	if (cpu_online(cpu))
+		return -ETIMEDOUT;
+	if (!cpuhp_can_boot_ap(cpu))
 		return -EAGAIN;
 
 	/*
@@ -900,6 +915,7 @@ static int bringup_cpu(unsigned int cpu)
 	 * its hotplug thread to the target state below.
 	 */
 	if (!cpu_online(cpu)) {
+		atomic_set(&st->bp_timed_out, 0);
 		reinit_completion(&st->done_up);
 		ret = __cpu_up(cpu, idle);
 		if (ret)
@@ -1069,10 +1085,8 @@ static int cpuhp_up_callbacks(unsigned int cpu, struct cpuhp_cpu_state *st,
 		 * last completed BP state and leave the AP alone; a retry or
 		 * thaw_secondary_cpus() will finish it via bringup_cpu().
 		 */
-		if (ret == -ETIMEDOUT) {
-			st->state = rollback_from;
+		if (ret == -ETIMEDOUT)
 			return ret;
-		}
 
 		pr_debug("CPU UP failed (%d) CPU %u state %s (%d)\n",
 			 ret, cpu, cpuhp_get_step(failed_state)->name,
@@ -1686,6 +1700,13 @@ void cpuhp_online_idle(enum cpuhp_state state)
 
 	st->state = CPUHP_AP_ONLINE_IDLE;
 	complete_ap_thread(st, true);
+
+	/*
+	 * If BP gave up waiting for us and timed out, unpark our hotplug thread
+	 * ourselves so subsequent cpuhp kick/rollback operations can use it.
+	 */
+	if (atomic_xchg(&st->bp_timed_out, 3) == 1)
+		kthread_unpark(st->thread);
 }
 
 /* Requires cpu_add_remove_lock to be held */
