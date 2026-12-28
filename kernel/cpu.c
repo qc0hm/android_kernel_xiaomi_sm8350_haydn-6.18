@@ -1035,18 +1035,43 @@ static int cpuhp_up_callbacks(unsigned int cpu, struct cpuhp_cpu_state *st,
 			      enum cpuhp_state target)
 {
 	enum cpuhp_state prev_state = st->state;
+	enum cpuhp_state rollback_from, failed_state;
 	int ret = 0;
 
 	ret = cpuhp_invoke_callback_range(true, cpu, st, target);
 	if (ret) {
+		/*
+		 * Snapshot the state and rollback start before resetting
+		 * state: an AP that is slow to come online can still finish
+		 * cpuhp_online_idle() and overwrite st->state concurrently
+		 * with this rollback on the control CPU.
+		 */
+		failed_state = st->state;
+		rollback_from = min(failed_state, target);
+		if (rollback_from > prev_state)
+			rollback_from--;
+
 		pr_debug("CPU UP failed (%d) CPU %u state %s (%d)\n",
-			 ret, cpu, cpuhp_get_step(st->state)->name,
-			 st->state);
+			 ret, cpu, cpuhp_get_step(failed_state)->name,
+			 failed_state);
 
 		cpuhp_reset_state(cpu, st, prev_state);
-		if (can_rollback_cpu(st))
-			WARN_ON(cpuhp_invoke_callback_range(false, cpu, st,
-							    prev_state));
+		if (can_rollback_cpu(st)) {
+			enum cpuhp_state state;
+
+			/*
+			 * Roll back only states <= target that BP completed
+			 * startup for, using a local cursor.  Never walk AP
+			 * states (e.g. CPUHP_AP_SMPCFD_DYING) or re-read the
+			 * shared st->state modified by the AP.
+			 */
+			for (state = rollback_from; state > prev_state; state--) {
+				if (cpuhp_step_empty(false, cpuhp_get_step(state)))
+					continue;
+				WARN_ON(cpuhp_invoke_callback(cpu, state, false,
+							      NULL, NULL));
+			}
+		}
 	}
 	return ret;
 }
