@@ -270,7 +270,15 @@ static bool cpuhp_is_ap_state(enum cpuhp_state state)
 static inline void wait_for_ap_thread(struct cpuhp_cpu_state *st, bool bringup)
 {
 	struct completion *done = bringup ? &st->done_up : &st->done_down;
-	wait_for_completion(done);
+
+	/*
+	 * Bounded wait: if the AP hotplug thread never runs (e.g. stuck in an
+	 * online callback such as lpm_online_cpu), the control CPU would hang
+	 * forever until the watchdog resets the system.  Time out and report.
+	 */
+	if (!wait_for_completion_timeout(done, 5 * HZ))
+		pr_err("CPU hotplug timed out waiting for AP thread (%s, state %d)\n",
+		       bringup ? "bringup" : "teardown", st->state);
 }
 
 static inline void complete_ap_thread(struct cpuhp_cpu_state *st, bool bringup)
@@ -802,7 +810,7 @@ static int bringup_wait_for_ap_online(unsigned int cpu)
 	 * wait_for_completion() hangs the control CPU and the whole system
 	 * until a watchdog reset.  Time out and report the error instead.
 	 */
-	if (!wait_for_completion_timeout(&st->done_up, 10 * HZ)) {
+	if (!wait_for_completion_timeout(&st->done_up, 5 * HZ)) {
 		pr_err("CPU%u failed to report online state\n", cpu);
 		return -ETIMEDOUT;
 	}
