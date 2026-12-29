@@ -460,7 +460,7 @@ static int gic_peek_irq(struct irq_data *d, u32 offset)
 	u32 index, mask;
 
 	offset = convert_offset_index(d, offset, &index);
-	mask = 1 << (index % 32);
+	mask = BIT(index % 32);
 
 	if (gic_irq_in_rdist(d))
 		base = gic_data_rdist_sgi_base();
@@ -476,7 +476,7 @@ static void gic_poke_irq(struct irq_data *d, u32 offset)
 	u32 index, mask;
 
 	offset = convert_offset_index(d, offset, &index);
-	mask = 1 << (index % 32);
+	mask = BIT(index % 32);
 
 	if (gic_irq_in_rdist(d))
 		base = gic_data_rdist_sgi_base();
@@ -1298,6 +1298,13 @@ void gic_v3_cpu_init(void)
 		writel_relaxed(~0, rbase + GICR_IGROUPR0 + i / 8);
 
 	gic_cpu_config(rbase, gic_data.ppi_nr + SGI_NR, dist_prio_irq);
+
+	/*
+	 * Ensure all SGIs (IPIs) are enabled on this CPU, matching the
+	 * pre-6.18 behaviour.  ipi_setup()/ipi_teardown() no longer toggle
+	 * them through the per-cpu IRQ core.
+	 */
+	writel_relaxed(GENMASK(SGI_NR - 1, 0), rbase + GICR_ISENABLER0);
 	gic_redist_wait_for_rwp();
 
 	/* initialise system registers */
@@ -1752,8 +1759,6 @@ static int gic_irq_get_fwspec_info(struct irq_fwspec *fwspec, struct irq_fwspec_
 
 	/* If the specifier provides an affinity, use it */
 	if (fwspec->param_count == 4 && fwspec->param[3]) {
-		struct fwnode_handle *fw;
-
 		switch (fwspec->param[0]) {
 		case 1:			/* PPI */
 		case 3:			/* EPPI */
@@ -1762,7 +1767,10 @@ static int gic_irq_get_fwspec_info(struct irq_fwspec *fwspec, struct irq_fwspec_
 			return 0;
 		}
 
-		fw = of_fwnode_handle(of_find_node_by_phandle(fwspec->param[3]));
+		struct device_node *np __free(device_node) =
+			of_find_node_by_phandle(fwspec->param[3]);
+		struct fwnode_handle *fw = of_fwnode_handle(np);
+
 		if (!fw)
 			return -ENOENT;
 
@@ -2365,6 +2373,17 @@ gic_acpi_parse_madt_gicc(union acpi_subtable_headers *header,
 		int cpu = get_cpu_for_acpi_id(gicc->uid);
 
 		pr_warn("CPU %u's redistributor is inaccessible: this CPU can't be brought online\n", cpu);
+		if (cpu >= 0)
+			cpumask_set_cpu(cpu, &broken_rdists);
+		return 0;
+	}
+
+	/* Not counted by gic_acpi_match_gicc(), so there is no slot for it */
+	if (!gicc->gicr_base_address) {
+		int cpu = get_cpu_for_acpi_id(gicc->uid);
+
+		pr_warn(FW_BUG "GICC entry with ACPI UID %u has no GICR base address, CPU kept offline\n",
+			gicc->uid);
 		if (cpu >= 0)
 			cpumask_set_cpu(cpu, &broken_rdists);
 		return 0;
