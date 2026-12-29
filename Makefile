@@ -5,6 +5,12 @@ SUBLEVEL = 65
 EXTRAVERSION =
 NAME = Baby Opossum Posse
 
+# haydn: keep symbol CRCs stable across builds (KBUILD_GENDWARFKSYMS_STABLE
+# passes --stable to gendwarfksyms).  build.sh passed this on the command
+# line; Kleaf has no way to set it, and without it vmlinux symbols such as
+# drm_crtc_add_crc_entry end up with a 0 CRC.
+KBUILD_GENDWARFKSYMS_STABLE ?= 1
+
 # *DOCUMENTATION*
 # To see a list of typical targets execute "make help"
 # More info can be located in ./README

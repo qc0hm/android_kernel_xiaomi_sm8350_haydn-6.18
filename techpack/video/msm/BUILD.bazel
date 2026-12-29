@@ -1,0 +1,9 @@
+load("//build/kernel/kleaf:kernel.bzl", "kernel_module")
+
+kernel_module(
+    name = "haydn_mod_video_msm",
+    srcs = glob(["**"]),
+    outs = ["msm-vidc.ko"],
+    kernel_build = "//common:haydn_aarch64",
+    visibility = ["//visibility:public"],
+)

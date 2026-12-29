@@ -1,0 +1,9 @@
+load("//build/kernel/kleaf:kernel.bzl", "kernel_module")
+
+kernel_module(
+    name = "haydn_mod_datarmnet_core",
+    srcs = glob(["**"]),
+    outs = ["rmnet_core.ko", "rmnet_ctl.ko"],
+    kernel_build = "//common:haydn_aarch64",
+    visibility = ["//visibility:public"],
+)

@@ -3,9 +3,12 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 src=$PWD
-export PATH="${TOOLCHAIN_BIN:-/run/media/momo5418/Data/Android/kernel/kernel_workspace/clang-aosp/bin}:$PATH"
+# clang 22.0.2 (same prebuilt Kleaf uses for the GKI 6.18 build; madrid is
+# built with clang 22.0.1).
+export PATH="${TOOLCHAIN_BIN:-/run/media/momo5418/Data/kleaf-ws/prebuilts/clang/host/linux-x86/clang-r596125/bin}:$PATH"
 out=${OUT_DIR:-/home/momo5418/kernel/out}
-stock=${CLEAN_BOOT:-$src/../../refs/haydn-boot-ksu/boot_a-ksu.img}
+# KernelSU-patched boot image (init/init.real + kernelsu.ko), 2026-12-29.
+stock=${CLEAN_BOOT:-$src/../../refs/haydn-boot-ksu/boot_a-ksu-20261229.img}
 vendor=${VENDOR_BOOT:-/run/media/momo5418/Data-ext4/haydn-gki-618/r3/vendor_boot_a-original.img}
 [[ $out = /* && $out != / && -f $stock && -f $vendor ]] || exit 2
 mkdir -p "$out/core"
@@ -25,7 +28,11 @@ GHWRAP
 fi
 rev=$(git rev-parse HEAD)
 # Keep the board release free of build labels. Do not override compiler metadata.
-args=(ARCH=arm64 LLVM=1 LLVM_IAS=1 KBUILD_GENDWARFKSYMS_STABLE=1 LOCALVERSION="-g${rev:0:12}")
+# Release string layout follows the GKI/OEM kernel:
+#   6.18.65-android17-5-g<sha>-abogki<build>-4k
+# -android17-5 comes from CONFIG_LOCALVERSION, the rest from LOCALVERSION.
+gki_build=${GKI_BUILD_NUMBER:-576585092}
+args=(ARCH=arm64 LLVM=1 LLVM_IAS=1 KBUILD_GENDWARFKSYMS_STABLE=1 LOCALVERSION="-g${rev:0:12}-abogki${gki_build}")
 core=(make "${args[@]}" O="$out/core")
 jobs=${JOBS:-7}
 groups=(
@@ -93,6 +100,15 @@ for group in "${groups[@]}"; do
         extra_syms=${extra_syms:+$extra_syms }$symvers
     fi
 done
+# In-tree modules that madrid's GKI system_dlkm also ships: the 802.15.4
+# stack plus its CRC helper.  They are produced by the main kernel build, not
+# by the M= groups above, and would otherwise be left out of the image.
+mkdir -p "$run/vendor/gki"
+for m in crc-ccitt 6lowpan ieee802154 ieee802154_socket ieee802154_6lowpan mac802154; do
+    ko=$(find "$out/core" -name "$m.ko" -print -quit)
+    [[ -n $ko ]] || { echo "missing in-tree module: $m"; exit 1; }
+    cp "$ko" "$run/vendor/gki/"
+done
 # The packer rejects missing, extra, duplicate or dependency-inverted entries.
 printf '%s\n' msm_drm.ko msm-vidc.ko msm_kgsl.ko governor_msm_adreno_tz.ko governor_gpubw_mon.ko synx-driver.ko ir-spi.ko nfc_i2c.ko xiaomifp.ko fpc1020_tee.ko \
     qti_amoled_ecm.ko qti_battery_charger.ko qcom-spmi-wled.ko leds-qti-flash.ko \
@@ -114,6 +130,8 @@ printf '%s\n' msm_drm.ko msm-vidc.ko msm_kgsl.ko governor_msm_adreno_tz.ko gover
     machine_dlkm.ko native_dlkm.ko adsp_loader_dlkm.ko hdmi_dlkm.ko stub_dlkm.ko \
     camera.ko rmnet_ctl.ko rmnet_core.ko rmnet_offload.ko rmnet_shs.ko \
     ntfs3.ko \
+    crc-ccitt.ko 6lowpan.ko ieee802154.ko ieee802154_socket.ko \
+    ieee802154_6lowpan.ko mac802154.ko \
     > "$run/vendor/load.order"
 # The GitHub workflow repacks boot/vendor_boot once with the freshly built
 # kernelsu.ko.  Do not compress the ramdisks here as well in CI.

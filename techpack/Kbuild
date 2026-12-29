@@ -21,3 +21,11 @@ obj-y += modern-rmnet/
 endif
 obj-y += stub/
 header-y += audio/include/uapi/ display/include/uapi stub/ video/
+
+# Display: techpack/display/msm has an in-tree branch (KBUILD_EXTMOD empty)
+# that takes its configuration from techpack/display/Makefile.  Building it
+# in-tree is what makes the mi_disp_* symbols visible to the modules using
+# them (focaltech_touch, qti_battery_charger, mi_thermal_interface).
+ifeq ($(CONFIG_ARCH_LAHAINA), y)
+obj-y += display/
+endif

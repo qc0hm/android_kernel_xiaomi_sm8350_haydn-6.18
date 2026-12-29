@@ -271,7 +271,7 @@ static int zram_ioctl_process_writeback(struct zram *zram,
 				      ZRAM_ANDROID_IOC_PROCESS_RANGE_WRITEBACK,
 				      prwb->pidfd, prwb, pp_ctl);
 	if (!ret)
-		ret = zram_writeback_slots(zram, pp_ctl, wb_ctl);
+		ret = zram_writeback_slots(zram, pp_ctl, wb_ctl, NULL, NULL);
 
 	prwb->written_bytes = wb_ctl->processed_bytes;
 
@@ -320,7 +320,7 @@ static int zram_ioctl_process_prefetch(struct zram *zram,
 	ret = zram_ioctl_process_scan(zram, ZRAM_ANDROID_IOC_PROCESS_PREFETCH,
 				      ioc_prefetch->pidfd, NULL, pp_ctl);
 	if (!ret)
-		ret = zram_prefetch_slots(zram, pp_ctl);
+		ret = zram_prefetch_slots(zram, pp_ctl, NULL, NULL, NULL);
 
 	release_pp_ctl(zram, pp_ctl);
 clear_pp_in_progress:

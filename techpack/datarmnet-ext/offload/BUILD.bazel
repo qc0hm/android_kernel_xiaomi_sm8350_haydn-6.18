@@ -1,0 +1,10 @@
+load("//build/kernel/kleaf:kernel.bzl", "kernel_module")
+
+kernel_module(
+    name = "haydn_mod_datarmnet_ext_offload",
+    srcs = glob(["**"]),
+    outs = ["rmnet_offload.ko"],
+    kernel_build = "//common:haydn_aarch64",
+    deps = ["//common/techpack/datarmnet/core:haydn_mod_datarmnet_core"],
+    visibility = ["//visibility:public"],
+)

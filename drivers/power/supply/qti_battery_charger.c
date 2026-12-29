@@ -469,6 +469,14 @@ struct battery_chg_dev {
 	bool				support_2s_charging;
 	struct delayed_work		xm_prop_change_work;
 	struct delayed_work		charger_debug_info_print_work;
+	/*
+	 * Last USB state reported to userspace.  The charger firmware sends
+	 * BC_USB_STATUS_GET at 2-3 Hz while fast charging (every VBUS/IBUS
+	 * step); only notify when something userspace cares about changed.
+	 */
+	u32				usb_notify_online;
+	u32				usb_notify_adap_type;
+	bool				usb_notify_valid;
 	/* To track the driver initialization status */
 	bool				initialized;
 };
@@ -1100,6 +1108,10 @@ static void battery_chg_update_usb_type_work(struct work_struct *work)
 		return;
 	}
 
+	rc = read_property_id(bcdev, pst, USB_ONLINE);
+	if (rc < 0)
+		pr_err("Failed to read USB_ONLINE rc=%d\n", rc);
+
 	/* Reset usb_icl_ua whenever USB adapter type changes */
 	if (pst->prop[USB_ADAP_TYPE] != POWER_SUPPLY_USB_TYPE_SDP &&
 	    pst->prop[USB_ADAP_TYPE] != POWER_SUPPLY_USB_TYPE_PD)
@@ -1137,6 +1149,28 @@ static void battery_chg_update_usb_type_work(struct work_struct *work)
 		//usb_psy_desc.type = POWER_SUPPLY_TYPE_USB;
 		usb_psy_desc.type = POWER_SUPPLY_TYPE_UNKNOWN;
 		break;
+	}
+
+	/*
+	 * The charger firmware emits BC_USB_STATUS_GET at 2-3 Hz while fast
+	 * charging, mostly for VBUS/IBUS stepping.  power_supply_changed() takes
+	 * a wakeup reference on the "usb" psy and pm_wakeup_dev_event(..., true)
+	 * aborts an in-progress suspend, so notifying on every notification
+	 * keeps the system in a suspend/abort loop.  Only notify userspace when
+	 * the state it actually acts upon changed.
+	 */
+	if (!bcdev->usb_notify_valid ||
+	    bcdev->usb_notify_online != pst->prop[USB_ONLINE] ||
+	    bcdev->usb_notify_adap_type != pst->prop[USB_ADAP_TYPE]) {
+		bcdev->usb_notify_valid = true;
+		bcdev->usb_notify_online = pst->prop[USB_ONLINE];
+		bcdev->usb_notify_adap_type = pst->prop[USB_ADAP_TYPE];
+
+		if (pst->psy) {
+			power_supply_changed(pst->psy);
+			if (!bcdev->reverse_chg_flag)
+				pm_wakeup_dev_event(bcdev->dev, 50, true);
+		}
 	}
 }
 
@@ -1225,7 +1259,15 @@ static void handle_notification(struct battery_chg_dev *bcdev, void *data,
 			schedule_work(&bcdev->battery_check_work);
 		break;
 	case BC_USB_STATUS_GET:
-		pst = &bcdev->psy_list[PSY_TYPE_USB];
+		/*
+		 * Do not notify from here.  This notification arrives at 2-3 Hz
+		 * while fast charging, and power_supply_changed() plus the
+		 * pm_wakeup_dev_event() below take wakeup references that abort
+		 * every suspend attempt ("PM: Pending Wakeup Sources:
+		 * ...battery_charger usb").  usb_type_work() notifies only when
+		 * the online state or the adapter type actually changed.
+		 */
+		pst = NULL;
 		schedule_work(&bcdev->usb_type_work);
 		break;
 	case BC_WLS_STATUS_GET:
