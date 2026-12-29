@@ -252,13 +252,30 @@ static struct qcom_wdt_ops hh_wdt_ops = {
 static int hh_wdt_probe(struct platform_device *pdev)
 {
 	struct msm_watchdog_data *wdog_dd;
+	int ret;
 
 	wdog_dd = devm_kzalloc(&pdev->dev, sizeof(*wdog_dd), GFP_KERNEL);
 	if (!wdog_dd)
 		return -ENOMEM;
 	wdog_dd->ops = &hh_wdt_ops;
 
-	return qcom_wdt_register(pdev, wdog_dd, "hh-watchdog");
+	ret = qcom_wdt_register(pdev, wdog_dd, "hh-watchdog");
+	if (ret)
+		return ret;
+
+	/*
+	 * The Haven virtual watchdog keeps counting while the VM is in
+	 * PSCI suspend and has no wakeup IRQ that could wake the AP.
+	 * CONFIG_QCOM_WATCHDOG_WAKEUP_ENABLE assumes the non-secure
+	 * watchdog hardware freezes itself across suspend, which does
+	 * not apply to the hypervisor vWDT.  Keep the counter disabled
+	 * across suspend: qcom_wdt_suspend() will send VIRT_WDT_CONTROL
+	 * disable at syscore suspend and qcom_wdt_resume() will
+	 * re-enable and pet it at syscore resume, before resume_noirq.
+	 */
+	wdog_dd->wakeup_irq_enable = false;
+
+	return 0;
 }
 
 static const struct dev_pm_ops hh_wdt_dev_pm_ops = {

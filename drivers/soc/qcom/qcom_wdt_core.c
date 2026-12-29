@@ -377,7 +377,15 @@ int qcom_wdt_pet_suspend(struct device *dev)
 	spin_lock(&wdog_dd->freeze_lock);
 	wdog_dd->freeze_in_progress = true;
 	spin_unlock(&wdog_dd->freeze_lock);
-	timer_delete_sync(&wdog_dd->pet_timer);
+	/*
+	 * Keep pet_timer armed while suspended.  The generic PM abort path
+	 * (e.g. "Wakeup pending. Abort CPU freeze") runs the whole
+	 * dpm_resume_noirq() phase before resume_early() calls
+	 * qcom_wdt_pet_resume().  If a noirq callback blocks there, a
+	 * deleted pet_timer means nobody pets the watchdog and the SoC
+	 * resets silently.  freeze_in_progress only suppresses IPI pings
+	 * now (see qcom_wdt_kthread()).
+	 */
 	if (wdog_dd->user_pet_enabled)
 		timer_delete_sync(&wdog_dd->user_pet_timer);
 	return 0;
@@ -397,12 +405,10 @@ int qcom_wdt_pet_resume(struct device *dev)
 	wdog_dd->ops->reset_wdt(wdog_dd);
 	wdog_dd->last_pet = sched_clock();
 	spin_lock(&wdog_dd->freeze_lock);
-	wdog_dd->pet_timer.expires = jiffies + delay_time;
-	add_timer(&wdog_dd->pet_timer);
+	mod_timer(&wdog_dd->pet_timer, jiffies + delay_time);
 	if (wdog_dd->user_pet_enabled) {
 		delay_time = msecs_to_jiffies(wdog_dd->bark_time + 3 * 1000);
-		wdog_dd->user_pet_timer.expires = jiffies + delay_time;
-		add_timer(&wdog_dd->user_pet_timer);
+		mod_timer(&wdog_dd->user_pet_timer, jiffies + delay_time);
 	}
 	wdog_dd->freeze_in_progress = false;
 	spin_unlock(&wdog_dd->freeze_lock);
@@ -744,7 +750,7 @@ static __ref int qcom_wdt_kthread(void *arg)
 		for_each_cpu(cpu, cpu_present_mask)
 			wdog_dd->ping_start[cpu] = wdog_dd->ping_end[cpu] = 0;
 
-		if (wdog_dd->do_ipi_ping)
+		if (wdog_dd->do_ipi_ping && !wdog_dd->freeze_in_progress)
 			qcom_wdt_ping_other_cpus(wdog_dd);
 
 		do {
@@ -768,9 +774,8 @@ static __ref int qcom_wdt_kthread(void *arg)
 		 */
 		if (!kthread_should_stop()) {
 			spin_lock(&wdog_dd->freeze_lock);
-			if (!wdog_dd->freeze_in_progress)
-				mod_timer(&wdog_dd->pet_timer,
-					  jiffies + delay_time);
+			mod_timer(&wdog_dd->pet_timer,
+				  jiffies + delay_time);
 			spin_unlock(&wdog_dd->freeze_lock);
 		}
 
