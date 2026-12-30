@@ -1640,10 +1640,10 @@ void walt_tunables(void)
 	int i, j;
 
 	for (i = 0; i < MAX_MARGIN_LEVELS; i++) {
-		sysctl_sched_capacity_margin_up_pct[i] = 95; /* ~5% margin */
-		sysctl_sched_capacity_margin_dn_pct[i] = 85; /* ~15% margin */
-		sysctl_sched_early_up[i] = 1077;
-		sysctl_sched_early_down[i] = 1204;
+		sysctl_sched_capacity_margin_up_pct[i] = 85;
+		sysctl_sched_capacity_margin_dn_pct[i] = 80;
+		sysctl_sched_early_up[i] = 1205;
+		sysctl_sched_early_down[i] = 1280;
 	}
 
 	sysctl_sched_group_upmigrate_pct = 100;

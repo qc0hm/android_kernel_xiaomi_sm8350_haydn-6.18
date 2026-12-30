@@ -74,6 +74,11 @@ static DEFINE_MUTEX(zram_index_mutex);
 static int zram_major;
 enum cpuhp_state zcomp_cpuhp_state = CPUHP_INVALID;
 static const char *default_compressor = CONFIG_CRYSTAL_HYBRIDSWAP_ZRAM_DEF_COMP;
+/* ROM boot scripts may force lz4; keep the boot default for this window. */
+static unsigned int boot_lz4_remap_secs = 60;
+module_param(boot_lz4_remap_secs, uint, 0644);
+MODULE_PARM_DESC(boot_lz4_remap_secs,
+		 "Remap primary comp_algorithm lz4 requests to the default compressor during early boot (seconds, 0 disables)");
 static void zram_destroy_comps(struct zram *zram);
 #ifdef CONFIG_CRYSTAL_HYBRIDSWAP_ZRAM_WRITEBACK
 static struct workqueue_struct *zram_read_wq;
@@ -3086,6 +3091,17 @@ static int __comp_algorithm_store(struct zram *zram, u32 prio, const char *buf)
 	/* ignore trailing newline */
 	if (sz > 0 && compressor[sz - 1] == '\n')
 		compressor[sz - 1] = 0x00;
+
+	if (prio == ZRAM_PRIMARY_COMP && boot_lz4_remap_secs &&
+	    !strcmp(compressor, "lz4") &&
+	    ktime_get_boottime_seconds() < boot_lz4_remap_secs) {
+		pr_info("comp_algorithm: remap boot-time \"lz4\" to \"%s\"\n",
+			default_compressor);
+		kfree(compressor);
+		compressor = kstrdup(default_compressor, GFP_KERNEL);
+		if (!compressor)
+			return -ENOMEM;
+	}
 
 	if (!zcomp_available_algorithm(compressor)) {
 		kfree(compressor);
