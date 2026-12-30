@@ -5584,8 +5584,22 @@ static void walt_init(struct work_struct *work)
 	core_ctl_init();
 	walt_boost_init();
 	ret = waltgov_register();
-	if (ret)
+	if (ret) {
 		pr_err("Failed to register WALT CPUFreq governors: %d\n", ret);
+	} else if (IS_ENABLED(CONFIG_SCHED_WALT_LEGACY_SCHEDUTIL)) {
+		/*
+		 * Boot default is performance (required so the legacy schedutil
+		 * alias can register).  Once WALT is ready, move policies that
+		 * are still on the boot default to the WALT-backed schedutil so
+		 * the CPU does not stay pinned at max frequency all the time.
+		 */
+		ret = cpufreq_set_governor_from("performance", "schedutil");
+		if (ret)
+			pr_warn("WALT: failed to switch performance -> schedutil: %d\n",
+				ret);
+		else
+			pr_info("WALT: switched boot default governor from performance to schedutil\n");
+	}
 
 	i = match_string(sched_feat_names, __SCHED_FEAT_NR, "TTWU_QUEUE");
 	if (i >= 0) {

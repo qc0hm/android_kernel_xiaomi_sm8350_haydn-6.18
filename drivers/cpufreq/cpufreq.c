@@ -2810,6 +2810,50 @@ void cpufreq_update_policy(unsigned int cpu)
 EXPORT_SYMBOL(cpufreq_update_policy);
 
 /**
+ * cpufreq_set_governor_from - switch policies currently using @from to @to
+ * @from: current governor name to match
+ * @to: new governor name
+ *
+ * Only policies still running the @from governor are switched, so an explicit
+ * userspace selection is left untouched.
+ */
+int cpufreq_set_governor_from(const char *from, const char *to)
+{
+	struct cpufreq_policy *policy;
+	struct cpufreq_governor *gov;
+	char name[CPUFREQ_NAME_LEN];
+	unsigned int cpu;
+	int ret = 0;
+
+	if (!cpufreq_driver || cpufreq_driver->setpolicy)
+		return -EINVAL;
+
+	strscpy(name, to, sizeof(name));
+	gov = cpufreq_parse_governor(name);
+	if (!gov)
+		return -ENOENT;
+
+	for_each_online_cpu(cpu) {
+		policy = cpufreq_cpu_get(cpu);
+		if (!policy)
+			continue;
+		guard(cpufreq_policy_write)(policy);
+		if (!policy_is_inactive(policy) && policy->governor &&
+		    !strcmp(policy->governor->name, from) &&
+		    policy->governor != gov) {
+			int err = cpufreq_set_policy(policy, gov,
+						     CPUFREQ_POLICY_UNKNOWN);
+			if (err)
+				ret = err;
+		}
+		cpufreq_cpu_put(policy);
+	}
+	module_put(gov->owner);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(cpufreq_set_governor_from);
+
+/**
  * cpufreq_update_limits - Update policy limits for a given CPU.
  * @cpu: CPU to update the policy limits for.
  *
