@@ -369,7 +369,7 @@ static unsigned long waltgov_get_util(struct waltgov_cpu *wg_cpu)
 }
 
 #define NL_RATIO 75
-#define DEFAULT_HISPEED_LOAD 90
+#define DEFAULT_HISPEED_LOAD 75
 #define DEFAULT_SILVER_RTG_BOOST_FREQ 1000000
 #define DEFAULT_GOLD_RTG_BOOST_FREQ 768000
 #define DEFAULT_PRIME_RTG_BOOST_FREQ 0
@@ -1138,15 +1138,21 @@ static int waltgov_init(struct cpufreq_policy *policy)
 
 	gov_attr_set_init(&tunables->attr_set, &wg_policy->tunables_hook);
 	tunables->hispeed_load = DEFAULT_HISPEED_LOAD;
+	/*
+	 * Performance defaults: once load crosses hispeed_load jump straight to
+	 * the cluster max frequency, and bias frequency selection upward.
+	 */
+	tunables->hispeed_freq = policy->cpuinfo.max_freq;
+	tunables->boost = 20;
+	tunables->pl = true;
 	tunables->target_load_thresh = DEFAULT_TARGET_LOAD_THRESH;
 	tunables->target_load_shift = DEFAULT_TARGET_LOAD_SHIFT;
 
-	if (is_min_possible_cluster_cpu(policy->cpu))
-		tunables->rtg_boost_freq = DEFAULT_SILVER_RTG_BOOST_FREQ;
-	else if (is_max_possible_cluster_cpu(policy->cpu))
-		tunables->rtg_boost_freq = DEFAULT_PRIME_RTG_BOOST_FREQ;
-	else
-		tunables->rtg_boost_freq = DEFAULT_GOLD_RTG_BOOST_FREQ;
+	/*
+	 * Top-app / related-thread-group boost: foreground UI threads get this
+	 * cluster's maximum frequency (power consumption is not a constraint).
+	 */
+	tunables->rtg_boost_freq = policy->cpuinfo.max_freq;
 
 	policy->governor_data = wg_policy;
 	wg_policy->tunables = tunables;

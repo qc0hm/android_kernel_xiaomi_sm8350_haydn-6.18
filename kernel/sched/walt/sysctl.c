@@ -1673,7 +1673,7 @@ void walt_tunables(void)
 
 	sched_ravg_window = DEFAULT_SCHED_RAVG_WINDOW;
 
-	sysctl_input_boost_ms = 40;
+	sysctl_input_boost_ms = 100;
 
 	for (i = 0; i < 8; i++)
 		sysctl_input_boost_freq[i] = 0;

@@ -286,6 +286,14 @@ int input_boost_init(void)
 			return -ESRCH;
 		}
 
+		/*
+		 * Performance default: a touch raises every cluster to its
+		 * maximum frequency for sysctl_input_boost_ms.  Userspace can
+		 * still override /proc/sys/walt/input_boost/input_boost_freq.
+		 */
+		if (!sysctl_input_boost_freq[cpu])
+			sysctl_input_boost_freq[cpu] = policy->cpuinfo.max_freq;
+
 		ret = freq_qos_add_request(&policy->constraints, req,
 						FREQ_QOS_MIN, policy->min);
 		if (ret < 0) {
