@@ -1298,13 +1298,6 @@ void gic_v3_cpu_init(void)
 		writel_relaxed(~0, rbase + GICR_IGROUPR0 + i / 8);
 
 	gic_cpu_config(rbase, gic_data.ppi_nr + SGI_NR, dist_prio_irq);
-
-	/*
-	 * Ensure all SGIs (IPIs) are enabled on this CPU, matching the
-	 * pre-6.18 behaviour.  ipi_setup()/ipi_teardown() no longer toggle
-	 * them through the per-cpu IRQ core.
-	 */
-	writel_relaxed(GENMASK(SGI_NR - 1, 0), rbase + GICR_ISENABLER0);
 	gic_redist_wait_for_rwp();
 
 	/* initialise system registers */
