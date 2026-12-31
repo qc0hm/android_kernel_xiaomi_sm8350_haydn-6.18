@@ -305,7 +305,7 @@ static bool susfs_is_sdcardfs_inode_sus_path(struct inode *inode, uid_t uid, boo
 		return false;
 	*hide = false;
 	lower = READ_ONCE(SDCARDFS_I(inode)->lower_inode);
-	if (!test_bit(AS_FLAGS_SUS_PATH, &inode->i_mapping->flags) &&
+	if (!susfs_inode_test_flag(inode, AS_FLAGS_SUS_PATH) &&
 		(!lower || !lower->i_mapping ||
 		 !test_bit(AS_FLAGS_SUS_PATH_SDCARDFS, &lower->i_mapping->flags)))
 		return true;
@@ -352,8 +352,7 @@ void susfs_add_sus_path(void __user **user_info) {
 			info.err = -ENOENT;
 			goto out_path_put_path;
 		}
-		set_bit(AS_FLAGS_SUS_PATH, &fi->inode.i_mapping->flags);
-		set_bit(AS_FLAGS_SUS_PATH, &inode->i_mapping->flags);
+		susfs_inode_set_flag(inode, AS_FLAGS_SUS_PATH);
 		SUSFS_LOGI("flagged AS_FLAGS_SUS_PATH on pathname: '%s', fi->nodeid: %llu, fi->inode.i_ino: %lu, fi->inode.i_mapping->flags: 0x%lx\n",
 					info.target_pathname, fi->nodeid, fi->inode.i_ino, fi->inode.i_mapping->flags);
 		info.err = 0;
@@ -361,7 +360,7 @@ void susfs_add_sus_path(void __user **user_info) {
 	}
 
 	susfs_flag_sdcardfs_lower_inode(inode, info.target_pathname);
-	set_bit(AS_FLAGS_SUS_PATH, &inode->i_mapping->flags);
+	susfs_inode_set_flag(inode, AS_FLAGS_SUS_PATH);
 	SUSFS_LOGI("flagged AS_FLAGS_SUS_PATH on pathname: '%s', ino: '%lu', inode->i_mapping->flags: 0x%lx\n",
 				info.target_pathname, inode->i_ino, inode->i_mapping->flags);
 	info.err = 0;
@@ -443,13 +442,12 @@ static void susfs_run_sus_path_loop(void) {
 					path_put(&path);
 					continue;
 				}
-				set_bit(AS_FLAGS_SUS_PATH, &fi->inode.i_mapping->flags);
-				set_bit(AS_FLAGS_SUS_PATH, &inode->i_mapping->flags);
+				susfs_inode_set_flag(inode, AS_FLAGS_SUS_PATH);
 				SUSFS_LOGI("re-flag AS_FLAGS_SUS_PATH on path '%s', fi->inode.i_ino: '%lu', fi->inode.i_mapping->flags: 0x%lx\n",
 						cursor->target_pathname, fi->inode.i_ino, fi->inode.i_mapping->flags);
 			} else {
 				susfs_flag_sdcardfs_lower_inode(inode, cursor->target_pathname);
-				set_bit(AS_FLAGS_SUS_PATH, &inode->i_mapping->flags);
+				susfs_inode_set_flag(inode, AS_FLAGS_SUS_PATH);
 				SUSFS_LOGI("re-flag AS_FLAGS_SUS_PATH on path '%s', inode->i_ino: '%lu', inode->i_mapping->flags: 0x%lx\n",
 						cursor->target_pathname, inode->i_ino, inode->i_mapping->flags);
 			}
@@ -477,6 +475,11 @@ __attribute__((hot)) bool susfs_is_inode_sus_path(struct inode *inode)
 		return false;
 	}
 
+	/* /proc/susfs_hide_modules hides /sys/module/<name> from every app UID,
+	 * independent of the sus_path uid allow-list. */
+	if (unlikely(susfs_inode_test_flag(inode, AS_FLAGS_HIDE_MODULE)))
+		return true;
+
 	if (inode->i_sb->s_magic == FUSE_SUPER_MAGIC) {
 		fi = get_fuse_inode(inode);
 		if (!fi || !fi->inode.i_mapping) {
@@ -484,7 +487,7 @@ __attribute__((hot)) bool susfs_is_inode_sus_path(struct inode *inode)
 			return false;
 		}
 
-		if (unlikely(test_bit(AS_FLAGS_SUS_PATH, &fi->inode.i_mapping->flags) &&
+		if (unlikely(susfs_inode_test_flag(inode, AS_FLAGS_SUS_PATH) &&
 			likely(!susfs_is_uid_allowed_for_sus_path(uid))))
 		{
 			//SUSFS_LOGI("hiding path with ino '%lu'\n", inode->i_ino);
@@ -496,7 +499,7 @@ __attribute__((hot)) bool susfs_is_inode_sus_path(struct inode *inode)
 	if (susfs_is_sdcardfs_inode_sus_path(inode, uid, &hide_sdcardfs))
 		return hide_sdcardfs;
 
-	if (unlikely(test_bit(AS_FLAGS_SUS_PATH, &inode->i_mapping->flags) &&
+	if (unlikely(susfs_inode_test_flag(inode, AS_FLAGS_SUS_PATH) &&
 		likely(!susfs_is_uid_allowed_for_sus_path(uid))))
 	{
 		//SUSFS_LOGI("hiding path with ino '%lu'\n", inode->i_ino);
@@ -1028,7 +1031,7 @@ static int susfs_mark_inode_sus_kstat(char *target_pathname, struct st_susfs_sus
 		if (err)
 			goto out_path_put_path;
 
-		set_bit(AS_FLAGS_SUS_KSTAT, &fi->inode.i_mapping->flags);
+		susfs_inode_set_flag(inode, AS_FLAGS_SUS_KSTAT);
 		SUSFS_LOGI("marked AS_FLAGS_SUS_KSTAT on pathname: '%s', is_fuse: %d, fi->inode.i_sb->s_dev: %u, fi->nodeid: %llu, fi->inode.i_ino: %lu, fi->inode.i_mapping->flags: 0x%lx, spoofed_mnt_id: '%d'\n",
 					target_pathname, new_entry->is_fuse, fi->inode.i_sb->s_dev, fi->nodeid, fi->inode.i_ino, fi->inode.i_mapping->flags, new_entry->spoofed_mnt_id);
 		goto out_path_put_path;
@@ -1049,7 +1052,7 @@ static int susfs_mark_inode_sus_kstat(char *target_pathname, struct st_susfs_sus
 	if (err)
 		goto out_path_put_path;
 
-	set_bit(AS_FLAGS_SUS_KSTAT, &inode->i_mapping->flags);
+	susfs_inode_set_flag(inode, AS_FLAGS_SUS_KSTAT);
 	SUSFS_LOGI("marked AS_FLAGS_SUS_KSTAT on pathname: '%s', is_fuse: %d, inode->i_sb->s_dev: %u,  inode->i_ino: %lu, inode->i_mapping->flags: 0x%lx, spoofed_mnt_id: '%d'\n",
 				target_pathname, new_entry->is_fuse, inode->i_sb->s_dev, inode->i_ino, inode->i_mapping->flags, new_entry->spoofed_mnt_id);
 
@@ -1237,7 +1240,7 @@ __attribute__((hot)) bool susfs_is_inode_sus_kstat(struct inode *inode, bool *ou
 			SUSFS_LOGE("fi || fi->inode.i_mapping is NULL\n");
 			return false;
 		}
-		if (test_bit(AS_FLAGS_SUS_KSTAT, &fi->inode.i_mapping->flags)) {
+		if (susfs_inode_test_flag(inode, AS_FLAGS_SUS_KSTAT)) {
 			*out_is_fuse = true;
 			return true;
 		}
@@ -1247,7 +1250,7 @@ __attribute__((hot)) bool susfs_is_inode_sus_kstat(struct inode *inode, bool *ou
 		SUSFS_LOGE("inode->i_mapping is NULL\n");
 		return false;
 	}
-	if (test_bit(AS_FLAGS_SUS_KSTAT, &inode->i_mapping->flags))
+	if (susfs_inode_test_flag(inode, AS_FLAGS_SUS_KSTAT))
 		return true;
 	return false;
 }
@@ -1707,8 +1710,8 @@ void susfs_add_open_redirect(void __user **user_info) {
 		hash_add_rcu(OPEN_REDIRECT_HLIST, &new_entry_target->node, new_entry_target->target_ino);
 		hash_add_rcu(OPEN_REDIRECT_HLIST, &new_entry_redirected->node, new_entry_redirected->target_ino);
 		// we need to mark both target and redirected path inode just for spoofing readlink as well
-		set_bit(AS_FLAGS_OPEN_REDIRECT, &redirected_inode->i_mapping->flags);
-		set_bit(AS_FLAGS_OPEN_REDIRECT, &target_inode->i_mapping->flags);
+		susfs_inode_set_flag(redirected_inode, AS_FLAGS_OPEN_REDIRECT);
+		susfs_inode_set_flag(target_inode, AS_FLAGS_OPEN_REDIRECT);
 		mutex_unlock(&susfs_mutex_lock_open_redirect);
 		synchronize_srcu(&susfs_srcu_open_redirect);
 		if (is_second_dup_found)
@@ -1725,8 +1728,8 @@ void susfs_add_open_redirect(void __user **user_info) {
 	hash_add_rcu(OPEN_REDIRECT_HLIST, &new_entry_target->node, new_entry_target->target_ino);
 	hash_add_rcu(OPEN_REDIRECT_HLIST, &new_entry_redirected->node, new_entry_redirected->target_ino);
 	// we need to mark both target and redirected path inode just for spoofing readlink as well
-	set_bit(AS_FLAGS_OPEN_REDIRECT, &redirected_inode->i_mapping->flags);
-	set_bit(AS_FLAGS_OPEN_REDIRECT, &target_inode->i_mapping->flags);
+	susfs_inode_set_flag(redirected_inode, AS_FLAGS_OPEN_REDIRECT);
+	susfs_inode_set_flag(target_inode, AS_FLAGS_OPEN_REDIRECT);
 	mutex_unlock(&susfs_mutex_lock_open_redirect);
 	info.err = 0;
 
@@ -1887,7 +1890,7 @@ void susfs_add_sus_map(void __user **user_info) {
 		info.err = -ENOENT;
 		goto out_path_put_path;
 	}
-	set_bit(AS_FLAGS_SUS_MAP, &inode->i_mapping->flags);
+	susfs_inode_set_flag(inode, AS_FLAGS_SUS_MAP);
 	SUSFS_LOGI("pathname: '%s', is flagged as AS_FLAGS_SUS_MAP\n", info.target_pathname);
 	info.err = 0;
 out_path_put_path:
@@ -2823,6 +2826,7 @@ void susfs_init(void) {
 #endif
 	}
 #endif
+	susfs_hide_init();
 	pr_info("susfs: initialized! version: %s\n", SUSFS_VERSION);
 }
 

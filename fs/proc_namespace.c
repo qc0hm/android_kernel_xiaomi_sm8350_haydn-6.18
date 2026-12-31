@@ -24,6 +24,7 @@
 #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
 extern struct static_key_false susfs_is_hide_sus_mnts_for_non_su_procs_enabled;
 extern bool susfs_is_current_ksu_domain(void);
+extern bool susfs_mount_hidden_by_prefix(const char *devname, const struct vfsmount *mnt);
 #endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
 
 static __poll_t mounts_poll(struct file *file, poll_table *wait)
@@ -251,6 +252,9 @@ static int susfs_show_vfsmnt(struct seq_file *m, struct vfsmount *mnt)
 	if (r->mnt_id >= DEFAULT_KSU_MNT_ID)
 		return 0;
 
+	if (susfs_mount_hidden_by_prefix(r->mnt_devname, mnt))
+		return 0;
+
 	if (sb->s_op->show_devname) {
 		err = sb->s_op->show_devname(m, mnt_path.dentry);
 		if (err)
@@ -286,6 +290,9 @@ static int susfs_show_mountinfo(struct seq_file *m, struct vfsmount *mnt)
 	int err;
 
 	if (r->mnt_id >= DEFAULT_KSU_MNT_ID)
+		return 0;
+
+	if (susfs_mount_hidden_by_prefix(r->mnt_devname, mnt))
 		return 0;
 
 	seq_printf(m, "%i %i %u:%u ", r->mnt_id, r->mnt_parent->mnt_id,
@@ -347,6 +354,9 @@ static int susfs_show_vfsstat(struct seq_file *m, struct vfsmount *mnt)
 	int err;
 
 	if (r->mnt_id >= DEFAULT_KSU_MNT_ID)
+		return 0;
+
+	if (susfs_mount_hidden_by_prefix(r->mnt_devname, mnt))
 		return 0;
 
 	/* device */

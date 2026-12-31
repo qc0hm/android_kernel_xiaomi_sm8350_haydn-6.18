@@ -33,6 +33,9 @@
 #include <linux/btf_ids.h>
 
 #include "kallsyms_internal.h"
+#ifdef CONFIG_KSU_SUSFS
+#include <linux/susfs.h>
+#endif
 
 /*
  * Expand a compressed symbol data into the resulting uncompressed string,
@@ -768,6 +771,13 @@ static int s_show(struct seq_file *m, void *p)
 
 	if (iter->module_name[0]) {
 		char type;
+
+#ifdef CONFIG_KSU_SUSFS
+		if (susfs_hide_module_name_match(iter->module_name)) {
+			susfs_hide_module_kallsyms_skipped();
+			return 0;
+		}
+#endif
 
 		/*
 		 * Label it "global" if it is exported,

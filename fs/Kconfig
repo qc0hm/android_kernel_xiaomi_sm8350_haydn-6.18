@@ -485,3 +485,5 @@ config KSU_SUSFS_PRIORITY_UID_FILTER
 	default y
 
 endmenu
+
+source "fs/nomount/Kconfig"

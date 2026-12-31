@@ -11,6 +11,9 @@
 #include <linux/seq_file.h>
 #include <linux/proc_fs.h>
 #include "internal.h"
+#ifdef CONFIG_KSU_SUSFS
+#include <linux/susfs.h>
+#endif
 
 #ifdef CONFIG_MODULE_UNLOAD
 static inline void print_unload_info(struct seq_file *m, struct module *mod)
@@ -81,6 +84,13 @@ static int m_show(struct seq_file *m, void *p)
 	/* We always ignore unformed modules. */
 	if (mod->state == MODULE_STATE_UNFORMED)
 		return 0;
+
+#ifdef CONFIG_KSU_SUSFS
+	if (susfs_hide_module_name_match(mod->name)) {
+		susfs_hide_module_proc_skipped();
+		return 0;
+	}
+#endif
 
 	size = module_total_size(mod);
 	seq_printf(m, "%s %u", mod->name, size);

@@ -19,6 +19,8 @@ obj-y :=	open.o read_write.o file_table.o super.o \
 		file_attr.o
 
 obj-$(CONFIG_KSU_SUSFS) += susfs.o
+obj-$(CONFIG_KSU_SUSFS) += susfs_proc_view.o
+obj-$(CONFIG_KSU_SUSFS) += susfs_hide.o
 CFLAGS_susfs.o += -DSUSFS_KERNEL_READ_NEW -Wno-missing-prototypes -Wno-missing-declarations
 
 obj-$(CONFIG_BUFFER_HEAD)	+= buffer.o mpage.o
@@ -133,5 +135,6 @@ obj-$(CONFIG_VBOXSF_FS)		+= vboxsf/
 obj-$(CONFIG_ZONEFS_FS)		+= zonefs/
 obj-$(CONFIG_BPF_LSM)		+= bpf_fs_kfuncs.o
 obj-$(CONFIG_RESCTRL_FS)	+= resctrl/
+obj-$(CONFIG_NOMOUNT)		+= nomount/
 CFLAGS_namespace.o += -Wno-missing-prototypes -Wno-missing-declarations
 CFLAGS_statfs.o += -Wno-missing-prototypes -Wno-missing-declarations

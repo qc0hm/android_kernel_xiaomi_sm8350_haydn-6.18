@@ -12,6 +12,9 @@
 #include <linux/sysctl.h>
 #include <linux/wait.h>
 #include <linux/rwsem.h>
+#ifdef CONFIG_KSU_SUSFS_SPOOF_UNAME
+#include <linux/susfs.h>
+#endif
 
 #ifdef CONFIG_PROC_SYSCTL
 
@@ -48,6 +51,14 @@ static int proc_do_uts_string(const struct ctl_table *table, int write,
 	 */
 	down_read(&uts_sem);
 	memcpy(tmp_data, get_uts(table), sizeof(tmp_data));
+#ifdef CONFIG_KSU_SUSFS_SPOOF_UNAME
+	if (!write && susfs_proc_view_active()) {
+		if (table->data == init_uts_ns.name.release)
+			susfs_proc_view_get_release(tmp_data, sizeof(tmp_data));
+		else if (table->data == init_uts_ns.name.version)
+			susfs_proc_view_get_version(tmp_data, sizeof(tmp_data));
+	}
+#endif
 	up_read(&uts_sem);
 	r = proc_dostring(&uts_table, write, buffer, lenp, ppos);
 

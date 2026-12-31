@@ -219,6 +219,9 @@ void susfs_update_sus_kstat(void __user **user_info);
 #ifdef CONFIG_KSU_SUSFS_SPOOF_UNAME
 void susfs_set_uname(void __user **user_info);
 void susfs_spoof_uname(struct new_utsname* tmp);
+bool susfs_proc_view_active(void);
+void susfs_proc_view_get_release(char *dst, size_t len);
+void susfs_proc_view_get_version(char *dst, size_t len);
 #endif // #ifdef CONFIG_KSU_SUSFS_SPOOF_UNAME
 
 /* enable_log */
@@ -254,6 +257,15 @@ void susfs_show_variant(void __user **user_info);
 void susfs_show_version(void __user **user_info);
 
 void susfs_start_sdcard_monitor_fn(void);
+
+/* hide_modules / hide_mounts (built-in LKM-compatible proc controls) */
+struct mount;
+struct vfsmount;
+bool susfs_hide_module_name_match(const char *name);
+void susfs_hide_module_proc_skipped(void);
+void susfs_hide_module_kallsyms_skipped(void);
+bool susfs_mount_hidden_by_prefix(const char *devname, const struct vfsmount *mnt);
+void susfs_hide_init(void);
 
 /* susfs_init */
 void susfs_init(void);

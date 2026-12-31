@@ -1,11 +1,13 @@
 #ifndef KSU_SUSFS_DEF_H
 #define KSU_SUSFS_DEF_H
 
+#include <linux/kconfig.h>
 #include <linux/bits.h>
 #include <linux/bitops.h>
 #include <linux/bitmap.h>
 #include <linux/string.h>
 #include <linux/version.h> // We need check kernel version.
+#include <linux/fs.h>
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0)
 #include <linux/cred.h>
 #endif
@@ -95,6 +97,8 @@
 #define AS_FLAGS_SUS_MAP 39
 /* sdcardfs: set on the lower inode of a sus path that was added through sdcardfs */
 #define AS_FLAGS_SUS_PATH_SDCARDFS 41
+/* built-in /proc/susfs_hide_modules: hide /sys/module/<name> from app UIDs */
+#define AS_FLAGS_HIDE_MODULE 42
 
 #define ND_STATE_LOOKUP_LAST 32
 #define ND_STATE_OPEN_LAST 64
@@ -215,17 +219,67 @@ static inline void susfs_clear_current_proc_no_su(void) {
 	clear_thread_flag(TIF_PROC_NO_SU);
 }
 
+/*
+ * NoMount (CONFIG_NOMOUNT) virtual inodes share the backing inode's
+ * i_mapping, so SUSFS flags for them must not live in the shared
+ * i_mapping->flags. Built-in NoMount hands out a private flag word for its
+ * virtual inodes; every other inode keeps using i_mapping->flags.
+ */
+#if IS_ENABLED(CONFIG_NOMOUNT)
+extern unsigned long *nomount_inode_flagsp(const struct inode *inode);
+#endif
+
+static inline unsigned long *susfs_inode_flagsp(const struct inode *inode)
+{
+#if IS_ENABLED(CONFIG_NOMOUNT)
+	if (inode) {
+		unsigned long *nm_flags = nomount_inode_flagsp(inode);
+
+		if (nm_flags)
+			return nm_flags;
+	}
+#endif
+	return (inode && inode->i_mapping) ? &inode->i_mapping->flags : NULL;
+}
+
+static inline bool susfs_inode_test_flag(const struct inode *inode, int bit)
+{
+	unsigned long *flags = susfs_inode_flagsp(inode);
+
+	return flags && test_bit(bit, flags);
+}
+
+static inline void susfs_inode_set_flag(const struct inode *inode, int bit)
+{
+	unsigned long *flags = susfs_inode_flagsp(inode);
+
+	if (flags)
+		set_bit(bit, flags);
+}
+
+static inline bool susfs_inode_is_sus_map(const struct inode *inode)
+{
+	unsigned long *flags;
+
+	if (!inode || !inode->i_mapping)
+		return false;
+	/* sus_map hides the file content itself: a bit on the backing mapping
+	 * applies to NoMount aliases too, since they map that same mapping. */
+	if (test_bit(AS_FLAGS_SUS_MAP, &inode->i_mapping->flags))
+		return true;
+	flags = susfs_inode_flagsp(inode);
+	return flags && flags != &inode->i_mapping->flags &&
+	       test_bit(AS_FLAGS_SUS_MAP, flags);
+}
+
 #define SUSFS_IS_INODE_SUS_MAP(inode) \
-		inode && inode->i_mapping && \
-		unlikely(test_bit(AS_FLAGS_SUS_MAP, &inode->i_mapping->flags)) && \
-		susfs_is_current_proc_umounted_app()
+		(inode && susfs_inode_is_sus_map(inode) && \
+		susfs_is_current_proc_umounted_app())
 
 #define SUSFS_IS_INODE_OPEN_REDIRECT_WITHOUT_UID_CHECK(inode) \
-		inode && inode->i_mapping && \
-		unlikely(test_bit(AS_FLAGS_OPEN_REDIRECT, &inode->i_mapping->flags))
+		(inode && susfs_inode_test_flag(inode, AS_FLAGS_OPEN_REDIRECT))
 
 #define SUSFS_IS_INODE_OPEN_REDIRECT(inode) \
-		inode && inode->i_mapping && \
-		unlikely(test_bit(AS_FLAGS_OPEN_REDIRECT, &inode->i_mapping->flags)) && \
-		susfs_is_current_proc_umounted_app()
+		(inode && susfs_inode_test_flag(inode, AS_FLAGS_OPEN_REDIRECT) && \
+		susfs_is_current_proc_umounted_app())
 #endif // #ifndef KSU_SUSFS_DEF_H
